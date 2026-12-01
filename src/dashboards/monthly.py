@@ -660,8 +660,9 @@ AUDIT_CACHE_MAX_AGE_H = 24
 FANOUT_PRODUCTS = {
     "rhel": "Red Hat Enterprise Linux", "almalinux": "AlmaLinux", "rocky": "Rocky Linux",
     "ubuntu": "Ubuntu", "ubuntu-pro": "Ubuntu Pro (ESM)", "debian": "Debian",
-    "sles": "SUSE Linux Enterprise (SLES)", "sled": "SUSE Linux Enterprise Desktop",
-    "sle-rt": "SUSE Linux Enterprise Real Time", "sl-micro": "SUSE Linux Micro",
+    "sles": "SUSE Linux Enterprise (SLES)", "sles-sap": "SUSE Linux Enterprise for SAP",
+    "sled": "SUSE Linux Enterprise Desktop",
+    "sle-rt": "SUSE Linux Enterprise Real Time", "sl-micro": "SUSE Linux Micro", "slem": "SUSE Linux Micro",
     "opensuse-leap": "openSUSE Leap", "opensuse-tumbleweed": "openSUSE Tumbleweed",
     "amzn": "Amazon Linux", "fedora": "Fedora", "oracle": "Oracle Linux", "oraclelinux": "Oracle Linux",
     "ol": "Oracle Linux",
@@ -669,10 +670,12 @@ FANOUT_PRODUCTS = {
     "wolfi": "Wolfi (Chainguard)", "chainguard": "Chainguard", "minimos": "MinimOS (Minimus)",
     "hummingbird": "Hummingbird", "freebsd": "FreeBSD", "photon": "VMware Photon OS",
     "gentoo": "Gentoo", "arch": "Arch Linux", "cbl-mariner": "Azure Linux", "azurelinux": "Azure Linux",
-    "rosa": "ROSA Linux", "redos": "RED OS", "cloudlinux": "CloudLinux", "virtuozzo": "Virtuozzo",
+    "rosa": "ROSA Linux", "rosa-server": "ROSA Server", "rosa-virtualization": "ROSA Virtualization",
+    "redos": "RED OS", "cloudlinux": "CloudLinux", "virtuozzo": "Virtuozzo",
 }
 FANOUT_REGISTRIES = {"golang": "Go modules", "npm": "npm", "pypi": "PyPI", "maven": "Maven",
-                     "cargo": "crates.io", "rubygems": "RubyGems", "composer": "Packagist", "nuget": "NuGet"}
+                     "cargo": "crates.io", "rubygems": "RubyGems", "gem": "RubyGems",
+                     "composer": "Packagist", "nuget": "NuGet", "conan": "Conan"}
 # Package-name suffixes that are the same build, not another product to patch.
 _PKG_VARIANT_SUFFIX = re.compile(r"-(debuginfo|debugsource|devel|doc|docs|headers|source|dbg|dbgsym|common|libs)$")
 
@@ -1224,6 +1227,48 @@ def _version_tuple(text):
     return tuple(parts + [0] * (3 - len(parts)))
 
 
+def _audit_distro_pairs(distro):
+    """Expand an ``audit/cve`` ``distro`` array into ``(family, release)`` pairs.
+
+    ``affectedPackages`` entries frequently span multiple releases or sibling
+    distro families in one list (e.g. ``["opensuse-leap", "opensuse-leap-16.0",
+    "sles", "sles-16.0", "sles-sap", "sles-sap-16.0"]`` or ``["alpine",
+    "alpine-3.23", "alpine-3.24"]``). Taking only ``distro[0]`` and
+    ``distro[1]`` silently drops every other family and release in the list.
+    """
+    toks = [t for t in (distro or []) if t]
+    if not toks:
+        return []
+    # A token is a family if it is a known family or serves as a ``<fam>-``
+    # prefix for another token in the same list.
+    families = []
+    fam_set = set()
+    for t in toks:
+        if t in FANOUT_PRODUCTS or any(other != t and other.startswith(t + "-") for other in toks):
+            if t not in fam_set:
+                families.append(t)
+                fam_set.add(t)
+    rels_by_fam = collections.defaultdict(list)
+    for t in toks:
+        if t in fam_set:
+            continue
+        # Longest matching family prefix wins (e.g. ``sles-sap-16.0`` -> ``sles-sap``, not ``sles``).
+        matches = [f for f in families if t.startswith(f + "-")]
+        if matches:
+            rels_by_fam[max(matches, key=len)].append(t)
+        else:
+            families.append(t)
+            fam_set.add(t)
+    pairs = []
+    for f in families:
+        if rels_by_fam[f]:
+            for r in rels_by_fam[f]:
+                pairs.append((f, r))
+        else:
+            pairs.append((f, f))
+    return pairs
+
+
 def fanout_cpe_mismatch(audit_result, cpe_matches):
     """The fixed downstream builds of the CPE's own product that NVD's version
     ranges still match as vulnerable — fixes backported onto an older upstream
@@ -1251,19 +1296,25 @@ def fanout_cpe_mismatch(audit_result, cpe_matches):
 
     builds, matched = set(), []
     for p in audit_result.get("affectedPackages") or []:
-        name, rng = str(p.get("name") or ""), str(p.get("range") or "")
-        if re.sub(r"[-_.]?\d[\d.]*$", "", name.lower()) != product or not rng.startswith("<") or rng.startswith("<="):
+        name = str(p.get("name") or "").lstrip("*")
+        rng = str(p.get("range") or "").strip()
+        if (not name or re.sub(r"[-_.]?\d[\d.]*$", "", name.lower()) != product
+                or not rng.startswith("<") or rng.startswith("<=") or rng == "<0"):
             continue
-        distro = p.get("distro") or []
-        family = distro[0] if distro else (p.get("registry") or "?")
-        release = distro[1] if len(distro) > 1 else family
+        pairs = _audit_distro_pairs(p.get("distro"))
+        if not pairs:
+            reg = p.get("registry") or "?"
+            pairs = [(reg, reg)]
         fixed = re.sub(r"^\d+:", "", rng[1:])
         v = _version_tuple(fixed)
-        if v is None or (family, release, name, fixed) in builds:
+        if v is None:
             continue
-        builds.add((family, release, name, fixed))
-        if in_nvd_range(v):
-            matched.append({"family": family, "release": release, "package": name, "fixed": fixed})
+        for family, release in pairs:
+            if (family, release, name, fixed) in builds:
+                continue
+            builds.add((family, release, name, fixed))
+            if in_nvd_range(v):
+                matched.append({"family": family, "release": release, "package": name, "fixed": fixed})
     return {"product": product, "ranges": ranges, "builds": len(builds), "matched": matched}
 
 
@@ -1271,37 +1322,45 @@ def fanout_packages(audit_result):
     """Downstream package updates per product, from an ``audit/cve`` result.
 
     One update = one package name on one product release; the same package
-    listed under two advisories (a vendor's own id and OSV's mirror) is one
-    update. Only entries that name a fixed version count (``_audit_is_fix``):
-    ``affectedPackages`` also carries OSV's enumerated affected builds (``=x``)
-    and releases with no fix yet (``<=x``, a bare ``>=x``), which are not
-    rebuilds. Returns ``(rows, totals)``: ``rows`` sorted by updates, each
-    ``{"product", "updates", "releases", "advisories", "packages": [base names by
-    frequency]}``; ``totals`` = ``{"updates", "products", "releases", "advisories"}``.
+    listed under two advisories (a vendor's own id and OSV's mirror, or a
+    ``*source`` entry from DEBIANCVE alongside its unprefixed OSV mirror) is
+    one update. Only entries that name a fixed version count (``_audit_is_fix``):
+    ``affectedPackages`` also carries OSV's enumerated affected builds (``=x``),
+    Chainguard/Wolfi's not-affected sentinel (``<0``), and releases with no fix
+    yet (``<=x``, a bare ``>=x``), which are not rebuilds. Returns ``(rows,
+    totals)``: ``rows`` sorted by updates, each ``{"product", "updates",
+    "releases", "advisories", "packages": [base names by frequency]}``;
+    ``totals`` = ``{"updates", "products", "releases", "advisories"}``.
     """
     per = {}
     all_releases, all_advisories, all_updates = set(), set(), set()
     for p in (audit_result or {}).get("affectedPackages") or []:
         if not isinstance(p, dict) or not p.get("name") or not _audit_is_fix(p.get("range")):
             continue
-        distro = p.get("distro") or []
-        family = distro[0] if distro else None
-        release = distro[1] if len(distro) > 1 else (family or p.get("registry") or "?")
-        if family:
-            product = FANOUT_PRODUCTS.get(family, family)
-        else:
-            product = FANOUT_REGISTRIES.get(p.get("registry"), f"{p.get('registry') or 'other'} packages")
-        row = per.setdefault(product, {"updates": set(), "releases": set(), "advisories": set(),
-                                       "packages": collections.Counter()})
-        update = (release, p["name"])
-        row["updates"].add(update)
-        row["releases"].add(release)
+        pkg_name = str(p["name"]).lstrip("*")
+        if not pkg_name:
+            continue
+        pairs = _audit_distro_pairs(p.get("distro"))
+        if not pairs:
+            pairs = [(None, p.get("registry") or "?")]
         adv = _fanout_route_advisory(p.get("id"))
-        row["advisories"].add(adv)
-        row["packages"][_PKG_VARIANT_SUFFIX.sub("", p["name"])] += 1
-        all_updates.add((product,) + update)
-        all_releases.add((product, release))
-        all_advisories.add(adv)
+        base_pkg = _PKG_VARIANT_SUFFIX.sub("", pkg_name)
+        for family, release in pairs:
+            if family:
+                product = FANOUT_PRODUCTS.get(family, family)
+            else:
+                product = FANOUT_REGISTRIES.get(p.get("registry"), f"{p.get('registry') or 'other'} packages")
+            row = per.setdefault(product, {"updates": set(), "releases": set(), "advisories": set(),
+                                           "packages": collections.Counter()})
+            update = (release, pkg_name)
+            if update not in row["updates"]:
+                row["updates"].add(update)
+                row["packages"][base_pkg] += 1
+            row["releases"].add(release)
+            row["advisories"].add(adv)
+            all_updates.add((product,) + update)
+            all_releases.add((product, release))
+            all_advisories.add(adv)
     # Vendor advisories reach audit/cve only as ``affectedCpe`` configurations.
     # A vendor's own products count one update per product line × fixed
     # version (``versionEndExcluding``; an entry naming no fixed version is not
@@ -1309,6 +1368,7 @@ def fanout_packages(audit_result):
     # packages and join an Azure Linux package row instead — unless
     # ``affectedPackages`` already gave one, so nothing counts twice.
     distro_rows = set(per)
+    ms_distro_re = re.compile(r"(" + "|".join(_FANOUT_MS_DISTRO) + r")_(.+?)(?:_\d[\w.+~-]*)?$")
     for adv in (audit_result or {}).get("affectedCpe") or []:
         vendor = FANOUT_VENDOR_ADVISORIES.get((adv or {}).get("type"))
         if not vendor:
@@ -1320,7 +1380,7 @@ def fanout_packages(audit_result):
             if not match.get("vulnerable") or not fixed or len(parts) < 5:
                 continue
             name = parts[4]
-            mdist = re.match(r"(azl3|cbl2)_(.+?)(?:_\d[\w.+~-]*)?$", name) if adv["type"] == "mscve" else None
+            mdist = ms_distro_re.match(name) if adv["type"] == "mscve" else None
             if mdist:
                 family, release = _FANOUT_MS_DISTRO[mdist.group(1)]
                 product = FANOUT_PRODUCTS[family]
@@ -1333,18 +1393,20 @@ def fanout_packages(audit_result):
                     (line, fixed), "vendor"
             row = per.setdefault(product, {"updates": set(), "releases": set(), "advisories": set(),
                                            "packages": collections.Counter(), "kind": kind})
-            row["updates"].add(update)
+            if update not in row["updates"]:
+                row["updates"].add(update)
+                row["packages"][pkg] += 1
             row["releases"].add(release)
             row["advisories"].add(adv["id"])
-            row["packages"][pkg] += 1
             all_updates.add((product,) + update)
             all_releases.add((product, release))
             all_advisories.add(adv["id"])
     rows = [{
         "product": product, "updates": len(r["updates"]), "releases": len(r["releases"]),
         "advisories": len(r["advisories"]), "kind": r.get("kind", "package"),
-        # Ties broken by name: the API's own order varies call to call.
-        "packages": [n for n, _ in sorted(r["packages"].items(), key=lambda kv: (-kv[1], kv[0]))],
+        # Ties broken by shorter name, then alphabetically: keeps canonical names
+        # (``dotnet10``, ``brotli``) ahead of verbose subpackages and stays deterministic.
+        "packages": [n for n, _ in sorted(r["packages"].items(), key=lambda kv: (-kv[1], len(kv[0]), kv[0]))],
     } for product, r in per.items()]
     rows.sort(key=lambda r: (-r["updates"], r["product"]))
     totals = {"updates": len(all_updates), "products": len(rows), "releases": len(all_releases),
@@ -1361,18 +1423,25 @@ FANOUT_VENDOR_ADVISORIES = {
     "mscve": "Microsoft", "paloalto": "Palo Alto Networks", "f5": "F5", "broadcom": "Broadcom",
     "ibm": "IBM", "hpe": "HPE", "cisco": "Cisco", "fortinet": "Fortinet", "juniper": "Juniper",
     "citrix": "Citrix", "vmware": "VMware", "siemens": "Siemens", "sap": "SAP",
+    "sick": "SICK", "elastic": "Elastic",
 }
-_FANOUT_MS_DISTRO = {"azl3": ("azurelinux", "azurelinux-3.0"), "cbl2": ("azurelinux", "cbl-mariner-2.0")}
+_FANOUT_MS_DISTRO = {
+    "azl3": ("azurelinux", "azurelinux-3.0"),
+    "azl4": ("azurelinux", "azurelinux-4.0"),
+    "cbl2": ("azurelinux", "cbl-mariner-2.0"),
+}
 _FANOUT_VENDOR_WORDS = {".net": ".NET", "powershell": "PowerShell", "visual": "Visual", "studio": "Studio",
                         "pan-os": "PAN-OS", "microsoft": ""}
 
 
 def _fanout_vendor_product(cpe_product):
     """A product line as a vendor advisory names it in its CPE, readable and
-    with Microsoft's per-OS split folded: ``.net_10.0_installed_on_linux`` ->
-    ``.NET 10.0``, ``microsoft_visual_studio_2026_version_18.11`` -> ``Visual
-    Studio 2026 18.11``."""
-    words = re.sub(r"_installed_on_.*$", "", cpe_product).replace("_version_", "_").split("_")
+    with Microsoft's per-OS/per-arch splits folded: ``.net_10.0_installed_on_linux``
+    -> ``.NET 10.0``, ``windows_11_26h2_for_arm64-based_systems`` -> ``windows 11 26h2``,
+    ``microsoft_visual_studio_2026_version_18.11`` -> ``Visual Studio 2026 18.11``."""
+    cleaned = cpe_product.replace("\\", "")
+    cleaned = re.sub(r"(_installed_on_.*|_for_(?:arm64|x64|x86)-based_systems)$", "", cleaned)
+    words = cleaned.replace("_version_", "_").split("_")
     out = [_FANOUT_VENDOR_WORDS.get(w, w) for w in words]
     return " ".join(w for w in out if w)
 
@@ -1380,9 +1449,12 @@ def _fanout_vendor_product(cpe_product):
 def _audit_is_fix(rng):
     """True when an ``affectedPackages`` range names a fixed version: a strict
     upper bound (``<x``, ``>=a,<b``, FreeBSD's ``<x,epoch``). ``=x`` is one
-    affected build; ``<=x`` and a bare ``>=x`` mean no fixed version yet."""
-    return any(part.strip().startswith("<") and not part.strip().startswith("<=")
-               for part in str(rng or "").split(","))
+    affected build; ``<=x`` and a bare ``>=x`` mean no fixed version yet; a
+    bare ``<0`` is Chainguard/Wolfi's OSV encoding for not-affected."""
+    return any(
+        (s := part.strip()).startswith("<") and not s.startswith("<=") and s != "<0"
+        for part in str(rng or "").split(",")
+    )
 
 
 def _fanout_route_advisory(adv_id):
@@ -1659,9 +1731,11 @@ def load_cisa_kev_cves(data_dir=None):
     return {str(v.get("cveID")).upper().strip() for v in data.get("vulnerabilities", []) if v.get("cveID")}
 
 
-def kev_additions_by_month(data_dir=None):
+def kev_additions_by_month(data_dir=None, through=None):
     """``{"YYYY-MM": additions}`` from the CISA KEV catalog's ``dateAdded``, plus
-    the catalog's release date; ``({}, None)`` when the catalog is unavailable."""
+    the catalog's release date; ``({}, None)`` when the catalog is unavailable.
+    When ``through`` (``"YYYY-MM-DD"``) is given, entries added after that day
+    are excluded so KEV counts match the archive anchor."""
     path = download_cisa_kev(data_dir)
     if not path:
         return {}, None
@@ -1670,9 +1744,12 @@ def kev_additions_by_month(data_dir=None):
         print(f"Could not read KEV catalog {path}")
         return {}, None
     counts = collections.Counter()
+    cutoff = through[:10] if through else None
     for vuln in data.get("vulnerabilities", []):
         added = str(vuln.get("dateAdded") or "")
         if len(added) >= 7:
+            if cutoff and len(added) >= 10 and added[:10] > cutoff:
+                continue
             counts[added[:7]] += 1
     return dict(counts), (data.get("dateReleased") or "")[:10] or None
 
@@ -1727,7 +1804,7 @@ def _prep_exploitation(stats, anchor_date, anchor_month_complete=False, exploite
             print("No wildExploited dates in the archive; exploitation chart skipped.")
             return None
     else:
-        kev_all, kev_released = kev_additions_by_month()
+        kev_all, kev_released = kev_additions_by_month(through=anchor_date[:10])
         if not kev_all:
             print("CISA KEV catalog unavailable; exploitation charts skipped.")
             return None
@@ -2069,15 +2146,20 @@ def plot_exploitation_trends(stats, anchor_date, anchor_month_complete=False, wi
         return
     x = p["x"]
     pct = lambda srs: f"{(srs['trend']['annual'] - 1) * 100:+.0f}%"   # noqa: E731
+    def _panel_title(base, srs):
+        trend_part = f"trend {pct(srs)} a year" + (
+            f", above its band since {srs['above_since'].strftime('%b %Y')}"
+            if srs.get("above_since") else ""
+        )
+        one_line = f"{base}  ·  {trend_part}"
+        return f"{base}\n{trend_part}" if len(one_line) > 80 else one_line
+
     panels = [
-        (p["pubs"], C_RED, f"CVE publications  ·  trend {pct(p['pubs'])} a year"
-                           + (f", above its band since {p['pubs']['above_since'].strftime('%b %Y')}"
-                              if p["pubs"]["above_since"] else "")),
+        (p["pubs"], C_RED, _panel_title("CVE publications", p["pubs"])),
         # KEV straight after publications: their trends are close, and side by
         # side the panels show it.
-        (p["kev"], C_BLUE, f"CISA KEV additions, by date added  ·  trend {pct(p['kev'])} a year"),
-        (p["wild"], C_YELLOW, f"Exploited (Vulners wildExploited ∪ KEV), by first seen exploited  ·  "
-                              f"trend {pct(p['wild'])} a year"),
+        (p["kev"], C_BLUE, _panel_title("CISA KEV additions, by date added", p["kev"])),
+        (p["wild"], C_YELLOW, _panel_title("Exploited (Vulners wildExploited ∪ KEV), by first seen exploited", p["wild"])),
     ]
     part = p["partial"]
     show_pub = bool(cve_published)
@@ -2233,12 +2315,11 @@ def plot_exploitation_trends(stats, anchor_date, anchor_month_complete=False, wi
             xs = [mdates.num2date(v_).replace(tzinfo=None) for v_ in (x0, x1, x1, x0, x0, x1)]
             tail.append((ax, xs, [y0, y0, y1, y1, y0, y1]))
         if srs["trend"]:
-            if show_pub:
-                # Keep the outlier labels off the panel title as well.
-                bb = ax._trend_title.get_window_extent(fig.canvas.get_renderer()).padded(4)
-                (x0, y0), (x1, y1) = ax.transData.inverted().transform([(bb.x0, bb.y0), (bb.x1, bb.y1)])
-                xs = [mdates.num2date(v_).replace(tzinfo=None) for v_ in (x0, x1, x1, x0, x0, x1)]
-                tail = tail + [(ax, xs, [y0, y0, y1, y1, y0, y1])]
+            # Keep the outlier labels off the panel title as well.
+            bb = ax._trend_title.get_window_extent(fig.canvas.get_renderer()).padded(4)
+            (x0, y0), (x1, y1) = ax.transData.inverted().transform([(bb.x0, bb.y0), (bb.x1, bb.y1)])
+            xs = [mdates.num2date(v_).replace(tzinfo=None) for v_ in (x0, x1, x1, x0, x0, x1)]
+            tail = tail + [(ax, xs, [y0, y0, y1, y1, y0, y1])]
             _label_trend_outliers(ax, p, srs, color, 13, stroke, ring=14, extra_lines=tail)
     plt.figtext(
         0.5, 0.032,
@@ -2496,7 +2577,9 @@ def plot_exploitation_publication_sankey(anchor_date, anchor_month_complete=Fals
         if b == running:
             lbl = f"{datetime.strptime(b, '%Y-%m').strftime('%b')} 1–{d.day} {d.year} (so far)"
         pc = period_color[period_of(b)]
-        label(x_l - 0.010, "right", sum(l_spans[b]) / 2, f"{lbl}:  {n:,}  ({n / total:.0%})", parts,
+        share = n / total
+        pct_lbl = "<1%" if 0 < share < 0.005 else f"{share:.0%}"
+        label(x_l - 0.010, "right", sum(l_spans[b]) / 2, f"{lbl}:  {n:,}  ({pct_lbl})", parts,
               _blend_white(pc, 0.45) if b == running else pc)
     for k in exp_months:
         n = src_n[(k, "kev")] + src_n[(k, "wild")]
@@ -2536,7 +2619,8 @@ def plot_exploitation_publication_sankey(anchor_date, anchor_month_complete=Fals
         f"wildExploited ∪ KEV, by earliest first-seen date) that CISA did not list that month.\n"
         f"Within a month each CVE counts once; {p['repeat']:,} of the {p['cves']:,} CVEs appear in two months "
         f"(first seen in one, KEV-listed in a later one). Left: the month the CVE record was published.\n"
-        f"Blocks: KEV / exploited. Ribbons: publication period. Heights are counts on one scale; the running month is drawn lighter.",
+        f"Blocks: KEV / exploited. Ribbons: publication period. Heights are counts on one scale"
+        + ("; the running month is drawn lighter." if running else "."),
         ha="center", fontsize=12.5, color="#A4B0BE", style="italic", linespacing=1.4,
     )
     plt.figtext(
@@ -4060,6 +4144,9 @@ def print_all_months_table(
     current_month_str=None,
     incomplete_month_print_fn=None,
     current_month_is_partial=True,
+    slope=None,
+    intercept=None,
+    current_month_yoy_growth=None,
 ):
     """
     Prints one compact 4-column sub-table per month (CNA | 2025 | 2026 | YoY%)
@@ -4215,30 +4302,31 @@ def print_all_months_table(
 
     completed_month_strs = [m[0] for m in full_months]
     n = len(full_months)
-    
-    # Calculate completed month YoY growth rates to fit the trend line
-    x_coords = []
-    y_coords = []
-    for idx, (month_str, _, _, _) in enumerate(full_months, 1):
-        g25 = sum(r[f"25_{month_str}"] for r in combined)
-        g26 = sum(r[f"26_{month_str}"] for r in combined)
-        x_coords.append(idx)
-        y_coords.append((g26 - g25) / g25 if g25 > 0 else 0.0)
 
-    slope = 0.0
-    intercept = 0.0
-    if n >= 2:
-        mean_x = sum(x_coords) / n
-        mean_y = sum(y_coords) / n
-        num = sum((x_coords[i] - mean_x) * (y_coords[i] - mean_y) for i in range(n))
-        den = sum((x_coords[i] - mean_x) ** 2 for i in range(n))
-        if den != 0:
-            slope = num / den
-            intercept = mean_y - slope * mean_x
-        else:
-            intercept = mean_y
-    elif n == 1:
-        intercept = y_coords[0]
+    # Fit trend line if not passed in from the shared regression in _run_monthly
+    if slope is None or intercept is None:
+        x_coords = []
+        y_coords = []
+        for idx, (month_str, _, _, _) in enumerate(full_months, 1):
+            g25 = sum(r[f"25_{month_str}"] for r in combined)
+            g26 = sum(r[f"26_{month_str}"] for r in combined)
+            x_coords.append(idx)
+            y_coords.append((g26 - g25) / g25 if g25 > 0 else 0.0)
+
+        slope = 0.0
+        intercept = 0.0
+        if n >= 2:
+            mean_x = sum(x_coords) / n
+            mean_y = sum(y_coords) / n
+            num = sum((x_coords[i] - mean_x) * (y_coords[i] - mean_y) for i in range(n))
+            den = sum((x_coords[i] - mean_x) ** 2 for i in range(n))
+            if den != 0:
+                slope = num / den
+                intercept = mean_y - slope * mean_x
+            else:
+                intercept = mean_y
+        elif n == 1:
+            intercept = y_coords[0]
 
     months_map = {
         "01": "January", "02": "February", "03": "March", "04": "April",
@@ -4286,17 +4374,20 @@ def print_all_months_table(
         nxt = int(completed_month_strs[-1]) + 1 if completed_month_strs else 13
         cur_month_str = f"{nxt:02d}" if nxt <= 12 else "13"
 
-    # If the current month has data, compute its actual partial YoY factor
-    # and include it as a "fact" in the acceleration trend calculation
+    # If the current month has data, compute its YoY factor (reusing the shared
+    # 30d-MA-floored rate when provided) and include it in the acceleration trend
     current_month_yoy_factor = None
-    if current_month_has_data and partial_stats and cur_month_str != "13":
-        partial_25 = sum(partial_stats[cur_month_str]["2025"].values()) if (cur_month_str in partial_stats and "2025" in partial_stats[cur_month_str]) else 0
-        partial_26 = sum(partial_stats[cur_month_str]["2026"].values()) if (cur_month_str in partial_stats and "2026" in partial_stats[cur_month_str]) else 0
+    if current_month_has_data and cur_month_str != "13":
         curr_full_25 = get_month_total("2025", cur_month_str)
-        if partial_25 > 0 and curr_full_25 > 0:
-            current_month_yoy_factor = partial_26 / partial_25
-            # Add current month's actual YoY factor to the trend
+        if current_month_yoy_growth is not None and curr_full_25 > 0:
+            current_month_yoy_factor = 1.0 + clamp_growth(current_month_yoy_growth)
             yoy_factors.append(current_month_yoy_factor)
+        elif partial_stats:
+            partial_25 = sum(partial_stats[cur_month_str]["2025"].values()) if (cur_month_str in partial_stats and "2025" in partial_stats[cur_month_str]) else 0
+            partial_26 = sum(partial_stats[cur_month_str]["2026"].values()) if (cur_month_str in partial_stats and "2026" in partial_stats[cur_month_str]) else 0
+            if partial_25 > 0 and curr_full_25 > 0:
+                current_month_yoy_factor = partial_26 / partial_25
+                yoy_factors.append(current_month_yoy_factor)
 
     accelerations = []
     for i in range(1, len(yoy_factors)):
@@ -4336,64 +4427,35 @@ def print_all_months_table(
             
         mom_predictions[ms] = pred_mom
 
-    # Calculate overall YoY and projection targets first
+    # Calculate overall YoY and run-rate projections (matching plot_monthly_projections)
     all_months_list = [f"{i:02d}" for i in range(1, 13)]
     all_g25_real = sum(sum(r[f"25_{ms}"] for r in combined) for ms, *_ in full_months)
     all_g26_real = sum(sum(r[f"26_{ms}"] for r in combined) for ms, *_ in full_months)
-    all_g25_total = all_g25_real
-    all_g26_total = all_g26_real
-
-    # Compute projection adjustment factor to land on exactly 100,000 total CVEs
-    unadj_proj_sum = 0
-    remaining_2025_sum = 0
     remaining_month_strs = [m for m in all_months_list if m not in completed_month_strs]
-    
-    for month_str in remaining_month_strs:
+
+    def _proj_growth(month_str):
         m_idx = int(month_str)
-        if n >= 2:
+        if month_str == current_month_str and current_month_has_data and current_month_yoy_growth is not None:
+            g_m = current_month_yoy_growth
+        elif n >= 2:
             g_m = slope * m_idx + intercept
         elif n == 1:
             g_m = intercept
         else:
             g_m = 0.0
-        g_m = clamp_growth(g_m)
-        
-        g25 = 0
-        if stats and month_str in stats and "2025" in stats[month_str]:
-            g25 = sum(stats[month_str]["2025"].values())
-            
-        unadj_proj_sum += g25 * (1 + g_m)
-        remaining_2025_sum += g25
-        
-    total_unadj = all_g26_real + unadj_proj_sum
-    diff = 100000 - total_unadj
-    d_adj = diff / remaining_2025_sum if remaining_2025_sum > 0 else 0.0
+        return clamp_growth(g_m)
 
-    # Build val_2026 dictionary containing actuals/projections for 2026
+    # Build val_2026 dictionary containing actuals/run-rate projections for 2026
     val_2026 = {}
     for month_str, _, _, _ in full_months:
         val_2026[month_str] = sum(r[f"26_{month_str}"] for r in combined)
 
-    temp_sum = all_g26_real
-    for idx, month_str in enumerate(remaining_month_strs):
-        m_idx = int(month_str)
-        if n >= 2:
-            g_m = slope * m_idx + intercept
-        elif n == 1:
-            g_m = intercept
-        else:
-            g_m = 0.0
-        g_m = clamp_growth(g_m) + d_adj
-        
+    for month_str in remaining_month_strs:
+        g_m = _proj_growth(month_str)
         g25 = 0
         if stats and month_str in stats and "2025" in stats[month_str]:
             g25 = sum(stats[month_str]["2025"].values())
-            
-        g26_proj = int(round(g25 * (1 + g_m)))
-        if idx == len(remaining_month_strs) - 1:
-            g26_proj = 100000 - temp_sum
-        temp_sum += g26_proj
-        val_2026[month_str] = g26_proj
+        val_2026[month_str] = int(round(g25 * (1 + g_m)))
 
     totals_rows = []
     # 1. Add completed months
@@ -4432,25 +4494,16 @@ def print_all_months_table(
         )
 
     # 2. Add projected remaining months (if stats is available)
-    temp_sum = all_g26_real
     all_g25_total = all_g25_real
     all_g26_total = all_g26_real
-    for idx, month_str in enumerate(remaining_month_strs):
+    for month_str in remaining_month_strs:
         month_name = months_map.get(month_str, month_str)
-        m_idx = int(month_str)
-        
-        if n >= 2:
-            g_m = slope * m_idx + intercept
-        elif n == 1:
-            g_m = intercept
-        else:
-            g_m = 0.0
-        g_m = clamp_growth(g_m) + d_adj
-        
+        g_m = _proj_growth(month_str)
+
         g25 = 0
         if stats and month_str in stats and "2025" in stats[month_str]:
             g25 = sum(stats[month_str]["2025"].values())
-            
+
         g26_proj = val_2026[month_str]
         all_g25_total += g25
         all_g26_total += g26_proj
@@ -5840,6 +5893,12 @@ def plot_custom_sankey_flow(
         fontsize=18.5,
         style="italic"
     )
+    ax.text(
+        x_center, _SANKEY_Y_BOTTOM + 8,
+        f"{_stamp()} | Data Source: Vulners CVE Archive",
+        ha="center", va="bottom", color="#747D8C", fontsize=14,
+        style="italic", fontweight="bold",
+    )
 
     _add_logo(fig)
     plt.savefig(
@@ -5906,12 +5965,10 @@ def _prep_incomplete_sankey(
 
     stage_labels = [s["label"] for s in stages]
 
-    # As in plot_custom_sankey_flow: the max(5, ...) floor sizes the bands so a
-    # near-empty lane stays visible (and its name clear of its neighbours'),
-    # but the header must report the real data. The one exception is the pivot
-    # column of a lane named only for a flanking column: it gets no floor and
-    # pinches to a point there, rather than drawing a pivot-month flow that does
-    # not exist.
+    # As in plot_custom_sankey_flow: the max(5, ...) floor sizes non-empty lanes
+    # so a small positive lane stays visible, while a zero-count lane in any
+    # column gets no floor and pinches to a point rather than drawing a phantom
+    # bar where zero CVEs were published. The header always reports real data.
     raw_data = []
     exact_data = []
     totals = []
@@ -5922,10 +5979,10 @@ def _prep_incomplete_sankey(
         exact = {}
         for cna in sorted_top_names:
             v = stage_data.get(cna, 0)
-            volumes[cna] = 0 if (s_idx == 1 and v <= 0) else max(5, v)
+            volumes[cna] = 0 if v <= 0 else max(5, v)
             exact[cna] = v
         others_val = sum(v for k, v in stage_data.items() if k not in sorted_top_names)
-        volumes["Others"] = max(5, others_val)
+        volumes["Others"] = 0 if others_val <= 0 else max(5, others_val)
         exact["Others"] = others_val
 
         raw_data.append(volumes)
@@ -6034,13 +6091,13 @@ def plot_incomplete_month_sankey(
         volumes = raw_data[s]
         total_vol = totals[s]
 
-        avail_height = (total_vol / max_total_vol) * max_avail_height
+        avail_height = (total_vol / max_total_vol) * max_avail_height if max_total_vol > 0 else 0.0
         stage_total_height = avail_height + (num_items - 1) * gap
 
         pos = {}
         curr_y = 475.0 + stage_total_height / 2.0
         for item in all_items:
-            h = (volumes[item] / total_vol) * avail_height
+            h = (volumes[item] / total_vol) * avail_height if total_vol > 0 else 0.0
             y_start = curr_y - h
             y_end = curr_y
             pos[item] = (y_start, y_end)
@@ -6111,10 +6168,9 @@ def plot_incomplete_month_sankey(
             else:
                 val = stage_data.get(item, 0)
 
-            rect = plt.Rectangle((x_pos - 0.04, y_start), 0.08, y_end - y_start, facecolor=colors.get(item, "#747D8C"), edgecolor="none", zorder=3)
-            ax.add_patch(rect)
-
             if val > 0:
+                rect = plt.Rectangle((x_pos - 0.04, y_start), 0.08, y_end - y_start, facecolor=colors.get(item, "#747D8C"), edgecolor="none", zorder=3)
+                ax.add_patch(rect)
                 if item == "Others":
                     cna_count = sum(1 for k, v in stage_data.items() if k not in sorted_top_names and v > 0)
                     label_text = f"{val}\n[{cna_count}]"
@@ -6197,8 +6253,15 @@ def plot_incomplete_month_sankey(
         style="italic"
     )
 
+    ax.text(
+        title_x, -68,
+        f"{_stamp()} | Data Source: Vulners CVE Archive",
+        ha="center", va="bottom", color="#747D8C", fontsize=14,
+        style="italic", fontweight="bold",
+    )
+
     ax.set_xlim(-1.1, len(stages) - 0.35)
-    ax.set_ylim(-50, 1120)
+    ax.set_ylim(-85, 1120)
     ax.axis("off")
 
     plt.tight_layout()
@@ -6220,7 +6283,7 @@ def _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str):
     slide renderer (``monthly_slides``)."""
     current_year = int(anchor_date_str[:4])  # display year, derived from the data anchor
     prev_year = current_year - 1
-    start_date = datetime(2026, 1, 1)
+    start_date = datetime(current_year, 1, 1)
     try:
         end_date = datetime.strptime(anchor_date_str, "%Y-%m-%d")
     except ValueError:
@@ -6266,11 +6329,11 @@ def _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str):
         daily_values_2025.append(count_25)
         daily_values_2026.append(count_26)
 
-    # Compute 30-day moving averages of daily counts
+    # Compute 30-day moving averages of daily counts (i - 29 .. i inclusive = 30 days)
     ma_2025 = []
     ma_2026 = []
     for i in range(len(dates_2026)):
-        start_idx = max(0, i - 30)
+        start_idx = max(0, i - 29)
         window_size = i + 1 - start_idx
         ma_2025.append(sum(daily_values_2025[start_idx : i + 1]) / window_size)
         ma_2026.append(sum(daily_values_2026[start_idx : i + 1]) / window_size)
@@ -6588,13 +6651,15 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
         )
 
     # Plot 2026 curve
+    year_complete = anchor_date_str[5:10] == "12-31"
+    cur_label_prefix = f"{int(anchor_date_str[:4])}" if year_complete else f"{int(anchor_date_str[:4])} YTD"
     ax.plot(
         dates_series["2026"],
         cumulative_series["2026"],
         color=colors["2026"],
         linewidth=4.5,
         label=(
-            f"{int(anchor_date_str[:4])} YTD "
+            f"{cur_label_prefix} "
             f"(Total: {totals['2026']:,} | Avg: {avg_speeds['2026']:.1f}/day)"
         )
     )
@@ -6962,7 +7027,6 @@ def _prep_projections(stats, completed_month_strs, slope, intercept, partial_sta
     # Calculate total actual 2026
     all_g26_real = sum(y_2026_actual[:n_comp])
 
-    # Compute projection adjustment factor to land on exactly 100,000 total CVEs.
     # ``cur_month_idx`` marks the running partial month — the one month past the
     # actuals whose rate is measured, not forecast. There is none when the anchor
     # month has closed (a run on the 1st): then every month after the last actual
@@ -6972,69 +7036,13 @@ def _prep_projections(stats, completed_month_strs, slope, intercept, partial_sta
         if (current_month_str and current_month_yoy_growth is not None)
         else -1
     )
-    unadj_proj_sum = 0
-    remaining_2025_sum = 0
-    for i in range(12):
-        if i > last_comp_idx:
-            month_str = months_list[i]
-            m_idx = i + 1
-            # Use actual partial YoY for the current month
-            if i == cur_month_idx and current_month_yoy_growth is not None:
-                g_m = current_month_yoy_growth
-            elif n_comp >= 2:
-                g_m = slope * m_idx + intercept
-            elif n_comp == 1:
-                g_m = intercept
-            else:
-                g_m = 0.0
-            g_m = clamp_growth(g_m)
-            
-            g25 = y_2025[i]
-            unadj_proj_sum += g25 * (1 + g_m)
-            remaining_2025_sum += g25
-            
-    total_unadj = all_g26_real + unadj_proj_sum
-    diff = 100000 - total_unadj
-    d_adj = diff / remaining_2025_sum if remaining_2025_sum > 0 else 0.0
 
-    # Calculate actual and projected counts with adjustment and rounding correction
-    temp_sum = all_g26_real
-    remaining_indices = list(range(n_comp, 12))
-    
-    y_2026_full = list(y_2026_actual[:n_comp])
     yoy_2026 = []
-    
     # Calculate YoY for completed months
     for i in range(n_comp):
         v25 = y_2025[i]
         v26 = y_2026_actual[i]
         yoy_2026.append(((v26 - v25) / v25 * 100) if v25 > 0 else 0.0)
-        
-    for idx, i in enumerate(remaining_indices):
-        month_str = months_list[i]
-        m_idx = i + 1
-        # Use actual partial YoY for the current month
-        if i == cur_month_idx and current_month_yoy_growth is not None:
-            g_m = current_month_yoy_growth
-        elif n_comp >= 2:
-            g_m = slope * m_idx + intercept
-        elif n_comp == 1:
-            g_m = intercept
-        else:
-            g_m = 0.0
-        g_m = clamp_growth(g_m) + d_adj
-        
-        g25 = y_2025[i]
-        g26_proj = int(round(g25 * (1 + g_m)))
-        
-        # Rounding correction on the last month to land exactly on 100,000
-        if idx == len(remaining_indices) - 1:
-            g26_proj = 100000 - temp_sum
-            g_m = (g26_proj - g25) / g25 if g25 > 0 else 0.0
-            
-        temp_sum += g26_proj
-        y_2026_full.append(g26_proj)
-        yoy_2026.append(g_m * 100)
 
     # Calculate Run-rate projection using completed (full) months' data
     y_2026_runrate = list(y_2026_actual[:n_comp])
@@ -7055,6 +7063,11 @@ def _prep_projections(stats, completed_month_strs, slope, intercept, partial_sta
         g26_proj = int(round(g25 * (1 + g_m)))
         y_2026_runrate.append(g26_proj)
         yoy_2026_runrate.append(g_m * 100)
+
+    # Keep y_2026_full monotonic (same actuals + run-rate; no forced 100k cap
+    # that would turn December negative once YTD actuals pass 100,000).
+    y_2026_full = list(y_2026_runrate)
+    yoy_2026 = list(yoy_2026_runrate)
 
     # Convert to cumulative counts for plotting
     y_2025_cum = []
@@ -7112,8 +7125,12 @@ def _prep_projections(stats, completed_month_strs, slope, intercept, partial_sta
         v25 = y_2025[i]
         yoy_2026_green[i] = ((pred_val - v25) / v25 * 100) if v25 > 0 else 0.0
 
-    # Hardcode December value to land exactly on 100,000 baseline target
+    # Hardcode December value to land exactly on 100,000 baseline target and
+    # keep December's YoY% consistent with that implied December increment.
     y_2026_proj_cum[11] = 100000
+    if y_2026_proj_cum[10] is not None and y_2025[11] > 0:
+        dec_implied = y_2026_proj_cum[11] - y_2026_proj_cum[10]
+        yoy_2026_green[11] = (dec_implied - y_2025[11]) / y_2025[11] * 100
 
 
     return {
@@ -7170,7 +7187,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
 
     # Plot
     plt.style.use("dark_background")
-    fig, ax = plt.subplots(figsize=(20, 10), facecolor="#1E1E1E")
+    fig, ax = plt.subplots(figsize=(20, 15), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
     # Plot 2025 as baseline
@@ -7191,7 +7208,12 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
     x_actual = months_names[:n_comp]
     ax.plot(x_actual, y_2026_actual_cum[:n_comp], color="#FF4757", marker="o", linestyle="-", linewidth=4.5, zorder=5, label=f"{current_year} Cumulative (Actual)")
 
-    # Annotate YoY percentages and values
+    # Annotate YoY percentages and values (keep handles for post-layout clearance;
+    # zorder=6 keeps every label above the plotted curves at zorder=2..5).
+    ann_25_by_month = {}
+    ann_bsl_boxes = {}
+    ann_act_pairs = {}
+    val_stroke = [path_effects.Stroke(linewidth=3, foreground="#1E1E1E"), path_effects.Normal()]
     for i in range(12):
         is_proj = i > last_comp_idx
         
@@ -7213,7 +7235,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 offset_yoy, va_yoy = -48, "top"
                 offset_26, va_26 = -18, "top"
             
-            ax.annotate(
+            ann_yoy = ax.annotate(
                 f"{yoy_val:+5.1f}%",
                 xy=(i, val),
                 xytext=(0, offset_yoy),
@@ -7223,11 +7245,12 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 fontsize=15,
                 fontweight="bold",
                 color=color,
-                bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec=color, alpha=0.8, lw=1.5, linestyle="solid")
+                bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec=color, alpha=0.9, lw=1.5, linestyle="solid"),
+                zorder=6,
             )
             
             # Also print cumulative values on top of points
-            ax.annotate(
+            ann_val = ax.annotate(
                 f"{val:,}",
                 xy=(i, val),
                 xytext=(0, offset_26),
@@ -7235,11 +7258,14 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 ha="center",
                 va=va_26,
                 fontsize=15,
-                color="#FFFFFF"
+                color="#FFFFFF",
+                path_effects=val_stroke,
+                zorder=6,
             )
+            ann_act_pairs[i] = (ann_val, ann_yoy)
             
             # Print 2025 cumulative values as small text
-            ax.annotate(
+            ann_25_by_month[i] = ax.annotate(
                 f"{y_2025_cum[i]:,}",
                 xy=(i, y_2025_cum[i]),
                 xytext=(0, offset_25),
@@ -7247,7 +7273,9 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 ha="center",
                 va=va_25,
                 fontsize=13.5,
-                color="#A0A0A0"
+                color="#A0A0A0",
+                path_effects=val_stroke,
+                zorder=6,
             )
 
             # The baseline curve is a forecast for every month from
@@ -7261,7 +7289,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 val_100k = y_2026_proj_cum[i]
                 yoy_100k_val = yoy_2026_green[i]
                 
-                ax.annotate(
+                ann_bsl_boxes[i] = ax.annotate(
                     f"{yoy_100k_val:+5.1f}%*",
                     xy=(i, val_100k),
                     xytext=(0, -48),
@@ -7271,7 +7299,8 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                     fontsize=15,
                     fontweight="bold",
                     color=color_100k,
-                    bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec=color_100k, alpha=0.8, lw=1.5, linestyle="dashed")
+                    bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec=color_100k, alpha=0.9, lw=1.5, linestyle="dashed"),
+                    zorder=6,
                 )
                 
                 ax.annotate(
@@ -7282,7 +7311,9 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                     ha="center",
                     va="top",
                     fontsize=15,
-                    color="#FFFFFF"
+                    color="#FFFFFF",
+                    path_effects=val_stroke,
+                    zorder=6,
                 )
         else:
             val_runrate = y_2026_runrate_cum[i]
@@ -7297,7 +7328,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 offset_25, va_25 = -18, "top"
             else:
                 offset_25, va_25 = 12, "bottom"
-            ax.annotate(
+            ann_25_by_month[i] = ax.annotate(
                 f"{y_2025_cum[i]:,}",
                 xy=(i, y_2025_cum[i]),
                 xytext=(0, offset_25),
@@ -7305,7 +7336,9 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 ha="center",
                 va=va_25,
                 fontsize=13.5,
-                color="#A0A0A0"
+                color="#A0A0A0",
+                path_effects=val_stroke,
+                zorder=6,
             )
 
             # For projected months, annotate both Run-rate and Baseline labels centered above/below
@@ -7357,7 +7390,8 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 fontsize=15,
                 fontweight="bold",
                 color=color_rr,
-                bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec="#FF4757", alpha=0.8, lw=1.5, linestyle="dotted")
+                bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec="#FF4757", alpha=0.9, lw=1.5, linestyle="dotted"),
+                zorder=6,
             )
 
             # Run-rate value label
@@ -7370,7 +7404,9 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 va=rr_va_val,
                 fontsize=15,
                 fontweight="bold" if i == 11 else "normal",
-                color="#FFFFFF"
+                color="#FFFFFF",
+                path_effects=val_stroke,
+                zorder=6,
             )
 
             # Baseline YoY% label
@@ -7384,7 +7420,8 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 fontsize=15,
                 fontweight="bold",
                 color=color_100k,
-                bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec=color_100k, alpha=0.8, lw=1.5, linestyle="dashed")
+                bbox=dict(boxstyle="round,pad=0.2", fc="#262626", ec=color_100k, alpha=0.9, lw=1.5, linestyle="dashed"),
+                zorder=6,
             )
 
             # Baseline value label
@@ -7396,7 +7433,9 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
                 ha=bsl_ha,
                 va=bsl_va_val,
                 fontsize=15,
-                color="#FFFFFF"
+                color="#FFFFFF",
+                path_effects=val_stroke,
+                zorder=6,
             )
 
     ax.set_ylabel("Cumulative CVE Count", fontsize=22.5, fontweight="bold", color="#FFFFFF")  # 150% of 15
@@ -7418,7 +7457,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
     # Tight x-axis limits to use the full width, with enough room on the right
     # for December's below-right labels to stay inside the plot rather than hang
     # off the edge (and quietly widen the saved canvas via bbox_inches="tight").
-    ax.set_xlim(-0.3, 11.8)
+    ax.set_xlim(-0.3, 12.15)
 
     for spine in ["top", "right"]:
         ax.spines[spine].set_visible(False)
@@ -7431,7 +7470,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
     footer_text = (
         f"* Dashed/dash-dotted lines and '*' values = projections | "
         f"YoY = Year-over-Year monthly growth\n"
-        f"{_stamp()}"
+        f"{_stamp()} | Data Source: Vulners CVE Archive"
     )
     fig.text(
         0.5, 0.01,
@@ -7444,7 +7483,51 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
         fontweight="bold"
     )
 
-    plt.tight_layout(rect=[0, 0.07, 1, 1])  # room for the two-line footer
+    plt.tight_layout(rect=[0, 0.05, 1, 1])  # room for the two-line footer
+
+    # Keep 2025 cumulative labels clear of the x-axis spine (e.g. Jan when the
+    # y-axis is tall) and clear of the green baseline YoY box above them (Jun),
+    # and nudge actual-month labels above-left whenever the outgoing steep red
+    # segment would pass behind them (e.g. Nov -> Dec).
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    ax_bb = ax.get_window_extent(renderer)
+    px_per_pt = fig.dpi / 72.0
+    for i, (ann_val, ann_yoy) in ann_act_pairs.items():
+        if i + 1 >= 12:
+            continue
+        p0 = ax.transData.transform((i, y_2026_runrate_cum[i]))
+        p1 = ax.transData.transform((i + 1, y_2026_runrate_cum[i + 1]))
+        ts = np.linspace(0.05, 0.95, 40)
+        seg_x = p0[0] + (p1[0] - p0[0]) * ts
+        seg_y = p0[1] + (p1[1] - p0[1]) * ts
+        hits = any(
+            ((seg_x >= bb.x0) & (seg_x <= bb.x1) & (seg_y >= bb.y0) & (seg_y <= bb.y1)).any()
+            for bb in (
+                ann_val.get_window_extent(renderer).padded(2),
+                ann_yoy.get_window_extent(renderer).padded(2),
+            )
+        )
+        if hits:
+            for ann in (ann_val, ann_yoy):
+                _, dy = ann.xyann
+                ann.xyann = (-8, dy)
+                ann.set_ha("right")
+    for i, ann25 in ann_25_by_month.items():
+        bb25 = ann25.get_window_extent(renderer)
+        bsl = ann_bsl_boxes.get(i)
+        if bsl is not None:
+            bb_bsl = bsl.get_window_extent(renderer).padded(4)
+            if bb25.overlaps(bb_bsl):
+                drop_pt = (bb25.y1 - bb_bsl.y0) / px_per_pt + 4.0
+                dx, dy = ann25.xyann
+                ann25.xyann = (dx, dy - drop_pt)
+                bb25 = ann25.get_window_extent(renderer)
+        if bb25.y0 < ax_bb.y0 + 2:
+            ann25.xyann = (14, -2)
+            ann25.set_ha("left")
+            ann25.set_va("center")
+
     _add_logo(fig)
     plt.savefig(
         output_filename,
@@ -8195,11 +8278,14 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
     ax.set_ylim(0, y_top)
     ax.set_xlim(-0.7, len(rows) - 0.3)
 
+    year_complete = p["anchor_date"][5:10] == "12-31"
+    published_phrase = "published this year" if year_complete else "have published so far this year"
+    distinct_phrase = "distinct CNAs this year" if year_complete else "distinct CNAs so far this year"
     headline = (
-        f"{p['total_cnas']:,} of the {p['roster_total']:,} listed CNAs have published so far this year  ·  "
+        f"{p['total_cnas']:,} of the {p['roster_total']:,} listed CNAs {published_phrase}  ·  "
         f"{p['busiest']['active']:,} active in the busiest month"
         if p["roster_total"] else
-        f"{p['total_cnas']:,} distinct CNAs so far this year  ·  "
+        f"{p['total_cnas']:,} {distinct_phrase}  ·  "
         f"{p['busiest']['active']:,} active in the busiest month"
     )
     ax.set_title(
@@ -8402,7 +8488,8 @@ def plot_daily_by_month(daily_counts, anchor_date, anchor_month_complete=False,
             f"Median day: {a['median']:,.0f} CVEs in {a['label']}, {b['median']:,.0f} in {b['label']}"
             + (f" ({ratio:.1f}×)" if ratio else "")
         )
-    headline += f"  ·  busiest day so far: {busiest['date'].strftime('%b')} {busiest['date'].day}, {busiest['count']:,} CVEs"
+    busiest_lbl = "busiest day" if p["anchor_date"][5:10] == "12-31" else "busiest day so far"
+    headline += f"  ·  {busiest_lbl}: {busiest['date'].strftime('%b')} {busiest['date'].day}, {busiest['count']:,} CVEs"
     fig.suptitle(
         f"CVEs Published per Day, Month by Month ({p['year']})\n{headline}",
         fontsize=21, fontweight="bold", color="#FFFFFF", y=0.995,
@@ -8591,13 +8678,19 @@ def plot_exploitation_vs_volume(stats, anchor_date, anchor_month_complete=False,
 _CAND_TOP_SOURCES = 15
 
 
-def _prep_candidate_track(candidate_stats):
+def _prep_candidate_track(candidate_stats, anchor_date=None, anchor_month_complete=False):
     """Everything ``plot_candidate_track`` draws, before any layout; ``None``
     when there is nothing to draw. Shared with the slide renderer
     (``monthly_slides``)."""
     months = sorted(candidate_stats.keys())
     if not months:
         return None
+
+    partial_month = None
+    partial_day = None
+    if anchor_date and not anchor_month_complete and months[-1] == anchor_date[:7]:
+        partial_month = months[-1]
+        partial_day = int(anchor_date[8:10])
 
     totals = {m: candidate_stats[m]["active"] + candidate_stats[m]["rejected"] for m in months}
     grand_total = sum(totals.values())
@@ -8618,13 +8711,16 @@ def _prep_candidate_track(candidate_stats):
     other_per_month = tail_per_month(set(top_sources))
     # When the pooled tail outweighs every source shown by yearly total, the
     # yearly ranking is hiding where the backlog comes from now: rank the rows
-    # by the last month's cells instead (yearly total breaks ties).
+    # by the last complete month's cells instead (yearly total breaks ties).
     ranked_by = "year"
+    ranked_month = None
     if top_sources and sum(other_per_month.values()) > max(overall[s] for s in top_sources):
-        last = candidate_stats[months[-1]]["ref_types"]
+        rank_m = months[-2] if (partial_month and len(months) >= 2) else months[-1]
+        last = candidate_stats[rank_m]["ref_types"]
         top_sources = sorted(overall, key=lambda s: (-last.get(s, 0), -overall[s], s))[:_CAND_TOP_SOURCES]
         other_per_month = tail_per_month(set(top_sources))
         ranked_by = "last_month"
+        ranked_month = rank_m
     rows = list(top_sources)
     if any(other_per_month.values()):
         rows.append("other sources")
@@ -8647,16 +8743,21 @@ def _prep_candidate_track(candidate_stats):
         "vmax": vmax,
         "year": months[0][:4],
         "ranked_by": ranked_by,
+        "ranked_month": ranked_month,
+        "partial_month": partial_month,
+        "partial_day": partial_day,
     }
 
 
-def plot_candidate_track(candidate_stats, output_filename="cve_monthly_stats_comparison_candidate_track.png"):
+def plot_candidate_track(candidate_stats, output_filename="cve_monthly_stats_comparison_candidate_track.png",
+                         anchor_date=None, anchor_month_complete=False):
     """Heatmap of the hidden reserved/candidate CVE backlog. Rows are the top
     sources feeding it (ranked by how many reserved CVEs each touches overall),
     columns are months, and each cell is the reserved CVEs that source touches
     that month. A new source shows up as a row that stays dark until it lights up.
     Scales to any number of months (each month is one more column)."""
-    p = _prep_candidate_track(candidate_stats)
+    p = _prep_candidate_track(candidate_stats, anchor_date=anchor_date,
+                              anchor_month_complete=anchor_month_complete)
     if p is None:
         return
     months = p["months"]
@@ -8674,7 +8775,12 @@ def plot_candidate_track(candidate_stats, output_filename="cve_monthly_stats_com
     ax.set_facecolor("#1E1E1E")
     ax.imshow(mat, aspect="auto", cmap="inferno", vmin=0, vmax=vmax)
 
-    mlabels = [f"{datetime.strptime(m, '%Y-%m').strftime('%b')}\n{totals[m]:,} CVEs" for m in months]
+    mlabels = [
+        (f"{datetime.strptime(m, '%Y-%m').strftime('%b')} 1–{p['partial_day']}\n{totals[m]:,} CVEs"
+         if m == p["partial_month"]
+         else f"{datetime.strptime(m, '%Y-%m').strftime('%b')}\n{totals[m]:,} CVEs")
+        for m in months
+    ]
     ax.set_xticks(range(len(months)))
     ax.set_xticklabels(mlabels, fontsize=14, fontweight="bold", color="#FFFFFF")
     ax.set_yticks(range(len(rows)))
@@ -8694,10 +8800,11 @@ def plot_candidate_track(candidate_stats, output_filename="cve_monthly_stats_com
                 )
 
     year = p["year"]
+    rank_m = p["ranked_month"] or months[-1]
     ax.set_title(
         f"Hidden Volume: Who Feeds the Reserved (Candidate) Backlog  ·  {grand_total:,} CVEs in {year}\n"
         "cell = reserved CVEs each source touches that month"
-        + (f"  ·  rows ranked by {datetime.strptime(months[-1], '%Y-%m').strftime('%b')}"
+        + (f"  ·  rows ranked by {datetime.strptime(rank_m, '%Y-%m').strftime('%b')}"
            if p["ranked_by"] == "last_month" else ""),
         color="#FFFFFF", fontsize=18, fontweight="bold", pad=64,
     )
@@ -8945,7 +9052,8 @@ def _run_monthly(results, report_buf):
             # Do NOT use prev_month_top_names here — it includes the previous
             # month's *full prior-year* leaders, which the chart never shows.
             prev_month_name = months_map.get(prev_month_str, prev_month_str)
-            prev_range_label = f"{prev_month_name[:3]} 1-{current_day}"
+            prev_end_day = min(current_day, calendar.monthrange(int(prev_year_str), int(prev_month_str))[1])
+            prev_range_label = f"{prev_month_name[:3]} 1-{prev_end_day}"
             prev_shown_top = _top_n_names(prev_data_2026_partial, (data_2026_partial, data_2025_partial))
             sankey_named_cnas = list(set(top_names) | prev_shown_top)
             slide_inputs["incomplete_month"] = dict(
@@ -9067,6 +9175,56 @@ def _run_monthly(results, report_buf):
     # Ensure global YTD top CNAs are strictly the top 15 from 2026 YTD
     ytd_top_cnas = [c for c, _ in collections.Counter(target_ytd_2026).most_common(TOP_N)]
 
+    # Fit the run-rate YoY regression ONCE so both the summary table and the
+    # projections chart use the exact same slope, intercept, and current-month rate.
+    completed_month_strs = [m[0] for m in full_month_data]
+    x_coords = []
+    y_coords = []
+    for idx, month_str in enumerate(completed_month_strs, 1):
+        g25 = sum(stats[month_str]["2025"].values()) if month_str in stats else 0
+        g26 = sum(stats[month_str]["2026"].values()) if month_str in stats else 0
+        x_coords.append(idx)
+        y_coords.append((g26 - g25) / g25 if g25 > 0 else 0.0)
+
+    # If the current month has partial data, compute its YoY factor (upgraded
+    # to ``actual + 30d MA * remaining days`` whenever that exceeds the partial
+    # YoY projection) and include that point in the trend-line regression so
+    # subsequent months' predictions follow it — unless the anchor month has
+    # closed, in which case it is already one of the completed months above.
+    current_month_yoy_growth = None
+    current_month_is_projected = False
+    current_month_has_data_for_chart = (
+        not anchor_month_complete
+        and current_month_str and stats
+        and current_month_str in stats
+        and "2026" in stats[current_month_str]
+        and sum(stats[current_month_str]["2026"].values()) > 0
+    )
+    if current_month_has_data_for_chart and partial_stats:
+        current_month_yoy_growth, current_month_is_projected = _current_month_projection_yoy(
+            stats, partial_stats, daily_counts, current_month_str, anchor_date
+        )
+        if current_month_yoy_growth is not None:
+            # Add to regression data points so next months' predictions use it
+            x_coords.append(int(current_month_str))
+            y_coords.append(current_month_yoy_growth)
+
+    n_reg = len(x_coords)
+    slope = 0.0
+    intercept = 0.0
+    if n_reg >= 2:
+        mean_x = sum(x_coords) / n_reg
+        mean_y = sum(y_coords) / n_reg
+        num = sum((x_coords[i] - mean_x) * (y_coords[i] - mean_y) for i in range(n_reg))
+        den = sum((x_coords[i] - mean_x) ** 2 for i in range(n_reg))
+        if den != 0:
+            slope = num / den
+            intercept = mean_y - slope * mean_x
+        else:
+            intercept = mean_y
+    elif n_reg == 1:
+        intercept = y_coords[0]
+
     # Print the tables into the report buffer (this text is what the tables page
     # shows verbatim — the same content the old console report produced).
     with redirect_stdout(report_buf):
@@ -9079,6 +9237,9 @@ def _run_monthly(results, report_buf):
                 current_month_str,
                 incomplete_month_print_fn=incomplete_month_print_fn,
                 current_month_is_partial=not anchor_month_complete,
+                slope=slope,
+                intercept=intercept,
+                current_month_yoy_growth=current_month_yoy_growth,
             )
 
         # Final Summary
@@ -9229,56 +9390,7 @@ def _run_monthly(results, report_buf):
     slide_inputs["yearly_cumulative"] = dict(daily_counts=daily_counts, anchor_date_str=anchor_date)
     _queue_web("plot_yearly_cumulative", daily_counts, anchor_date)
 
-    # Generate Monthly Projections comparison chart
-    completed_month_strs = [m[0] for m in full_month_data]
-    n_comp = len(completed_month_strs)
-    x_coords = []
-    y_coords = []
-    for idx, month_str in enumerate(completed_month_strs, 1):
-        g25 = sum(stats[month_str]["2025"].values()) if month_str in stats else 0
-        g26 = sum(stats[month_str]["2026"].values()) if month_str in stats else 0
-        x_coords.append(idx)
-        y_coords.append((g26 - g25) / g25 if g25 > 0 else 0.0)
-
-    # If the current month has partial data, compute its YoY factor (upgraded
-    # to ``actual + 30d MA * remaining days`` whenever that exceeds the partial
-    # YoY projection) and include that point in the trend-line regression so
-    # subsequent months' predictions follow it — unless the anchor month has
-    # closed, in which case it is already one of the completed months above.
-    current_month_yoy_growth = None
-    current_month_is_projected = False
-    current_month_has_data_for_chart = (
-        not anchor_month_complete
-        and current_month_str and stats
-        and current_month_str in stats
-        and "2026" in stats[current_month_str]
-        and sum(stats[current_month_str]["2026"].values()) > 0
-    )
-    if current_month_has_data_for_chart and partial_stats:
-        current_month_yoy_growth, current_month_is_projected = _current_month_projection_yoy(
-            stats, partial_stats, daily_counts, current_month_str, anchor_date
-        )
-        if current_month_yoy_growth is not None:
-            # Add to regression data points so next months' predictions use it
-            x_coords.append(int(current_month_str))
-            y_coords.append(current_month_yoy_growth)
-
-    n_reg = len(x_coords)
-    slope = 0.0
-    intercept = 0.0
-    if n_reg >= 2:
-        mean_x = sum(x_coords) / n_reg
-        mean_y = sum(y_coords) / n_reg
-        num = sum((x_coords[i] - mean_x) * (y_coords[i] - mean_y) for i in range(n_reg))
-        den = sum((x_coords[i] - mean_x) ** 2 for i in range(n_reg))
-        if den != 0:
-            slope = num / den
-            intercept = mean_y - slope * mean_x
-        else:
-            intercept = mean_y
-    elif n_reg == 1:
-        intercept = y_coords[0]
-
+    # Generate Monthly Projections comparison chart (reuses slope/intercept computed above)
     slide_inputs["projections"] = dict(
         stats=stats,
         completed_month_strs=completed_month_strs,
@@ -9318,8 +9430,17 @@ def _run_monthly(results, report_buf):
         _write_status_by_cna_csv(status_cna)
 
     # Hidden volume: reserved/candidate CVEs (last chart on the dashboard).
-    slide_inputs["candidate_track"] = dict(candidate_stats=results.get("candidate_stats", {}))
-    _queue_web("plot_candidate_track", results.get("candidate_stats", {}))
+    slide_inputs["candidate_track"] = dict(
+        candidate_stats=results.get("candidate_stats", {}),
+        anchor_date=anchor_date,
+        anchor_month_complete=anchor_month_complete,
+    )
+    _queue_web(
+        "plot_candidate_track",
+        results.get("candidate_stats", {}),
+        anchor_date=anchor_date,
+        anchor_month_complete=anchor_month_complete,
+    )
 
     # The presentation slides share the same render pool on local runs.
     if _SLIDES:

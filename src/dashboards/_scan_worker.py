@@ -228,8 +228,9 @@ def process_item(item, acc, cfg, week_cache, resolve_fn=None, raw_line=None):
                     if st:
                         acc["wild_sources"][st] += 1
         cve_id_upper = str(raw_id or "").upper()
-        if (cve_id_upper in cfg["kev_ids"] or is_wild) and published_date and len(published_date) >= 10:
-            acc["exploited_cve_published"][cve_id_upper] = published_date[:10]
+        if cve_id_upper in cfg["kev_ids"] or is_wild:
+            if published_date and len(published_date) >= 10:
+                acc["exploited_cve_published"][cve_id_upper] = published_date[:10]
             if is_candidate:
                 acc["exploited_cve_candidate"].add(cve_id_upper)
 

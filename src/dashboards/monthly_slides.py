@@ -956,18 +956,21 @@ def slide_projections(stats, completed_month_strs, slope, intercept, partial_sta
 
 # ── 6. The reserved backlog ─────────────────────────────────────────────────
 
-def slide_candidate_track(candidate_stats, output_filename=SLIDE_FILES["candidate_track"]):
-    p = m._prep_candidate_track(candidate_stats)
+def slide_candidate_track(candidate_stats, anchor_date=None, anchor_month_complete=False,
+                          output_filename=SLIDE_FILES["candidate_track"]):
+    p = m._prep_candidate_track(candidate_stats, anchor_date=anchor_date,
+                                anchor_month_complete=anchor_month_complete)
     if p is None:
         return
     months, totals, rows, mat, vmax = p["months"], p["totals"], p["rows"], p["mat"], p["vmax"]
     year = p["year"]
+    rank_m = p["ranked_month"] or months[-1]
 
     fig = _slide(
         f"Hidden volume: who feeds the reserved CVE backlog in {year}",
         f"{p['grand_total']:,} CVE IDs reserved but not yet published in {year}, none of them counted "
         "in the other charts  ·  cell = reserved CVEs a source touched that month  ·  brighter = more"
-        + (f"  ·  rows ranked by {datetime.strptime(months[-1], '%Y-%m').strftime('%b')}"
+        + (f"  ·  rows ranked by {datetime.strptime(rank_m, '%Y-%m').strftime('%b')}"
            if p["ranked_by"] == "last_month" else ""),
     )
     ax = fig.add_axes([0.125, 0.09, 0.83, 0.67])
@@ -976,7 +979,12 @@ def slide_candidate_track(candidate_stats, output_filename=SLIDE_FILES["candidat
 
     ax.set_xticks(range(len(months)))
     ax.set_xticklabels(
-        [f"{datetime.strptime(mo, '%Y-%m').strftime('%b')}\n{totals[mo]:,} CVEs" for mo in months],
+        [
+            (f"{datetime.strptime(mo, '%Y-%m').strftime('%b')} 1–{p['partial_day']}\n{totals[mo]:,} CVEs"
+             if mo == p["partial_month"]
+             else f"{datetime.strptime(mo, '%Y-%m').strftime('%b')}\n{totals[mo]:,} CVEs")
+            for mo in months
+        ],
         fontsize=9.5, fontweight="bold", color=INK, linespacing=1.15,
     )
     ax.xaxis.set_ticks_position("top")
@@ -2294,6 +2302,55 @@ _FANOUT_MAX_BARS = 15   # products drawn individually; the rest pool into one ba
 _FANOUT_SOFTWARE_LABELS = {"linux linux_kernel": "Linux kernel", "openssl": "OpenSSL", "haxx curl": "curl", "php": "PHP"}
 
 
+def _fanout_pkg_family(name):
+    """Coarse package family stem so bar notes show distinct components
+    (e.g. ``brotli``, ``dotnet10``) rather than three subpackages of one
+    build (``brotli``, ``libbrotli1``, ``python3-brotli``)."""
+    s = name.lower()
+    if ":" in s:
+        return s.split(":", 1)[0]
+    s = re.sub(r"^(?:python[\d.]*-|perl-|ruby-|php[\d.]*-|mingw\d*-|lib)", "", s)
+    s = re.split(r"[-_.]", s, maxsplit=1)[0]
+    s = re.sub(r"\d+$", "", s)
+    return s or name.lower()
+
+
+def _fanout_pick_examples(packages, limit=3, single_release=False):
+    """Pick up to ``limit`` representative example package names for a bar note:
+    prefer one package per distinct family among the top-ranked entries, then
+    fill any remaining slots with the shortest entries from the top 8. On a
+    single-release product (where every package has frequency 1), rank families
+    by how many packages belong to them so dominant families (e.g. Maven's
+    ``brotli4j`` or Wolfi's ``dotnet``/``clickhouse``) lead over one-off short
+    names."""
+    if single_release and packages:
+        fam_first, fam_count = {}, collections.Counter()
+        for p in packages:
+            fam = _fanout_pkg_family(p)
+            fam_count[fam] += 1
+            fam_first.setdefault(fam, p)
+        ranked = [fam_first[f] for f, _ in sorted(fam_count.items(), key=lambda kv: (-kv[1], packages.index(fam_first[kv[0]])))]
+        candidates = ranked[:16]
+    else:
+        candidates = packages[:16]
+    picked, seen_fams = [], []
+    for p in candidates:
+        fam = _fanout_pkg_family(p)
+        if any(fam == f or (len(f) >= 4 and fam.startswith(f)) or (len(fam) >= 4 and f.startswith(fam))
+               for f in seen_fams):
+            continue
+        picked.append(p)
+        seen_fams.append(fam)
+        if len(picked) == limit:
+            return picked
+    for p in sorted(packages[:8], key=len):
+        if p not in picked:
+            picked.append(p)
+            if len(picked) == limit:
+                return picked
+    return picked
+
+
 def _fanout_rows(record, audit=None):
     """The bars: from ``audit/cve`` (package updates per product) when it can be
     reached, else from the archive references (records per issuer)."""
@@ -2301,13 +2358,17 @@ def _fanout_rows(record, audit=None):
         audit = m.fetch_audit_cve(record["id"])
     audit_rows, totals = m.fanout_packages(audit)
     if audit_rows:
-        rows = [{"label": r["product"], "value": r["updates"], "vendor": r["kind"] == "vendor",
-                 "note": (f"vendor advisory · {r['releases']} product line{'s' if r['releases'] != 1 else ''} · "
-                          if r["kind"] == "vendor" else
-                          f"{r['releases']} release{'s' if r['releases'] != 1 else ''} · ")
-                         + ", ".join(sorted(r["packages"][:8], key=len)[:3]),
-                 "packages": sorted(r["packages"][:8], key=len)[:3]}
-                for r in audit_rows]
+        rows = []
+        for r in audit_rows:
+            examples = _fanout_pick_examples(r["packages"], single_release=(r["kind"] != "vendor" and r["releases"] == 1))
+            rows.append({
+                "label": r["product"], "value": r["updates"], "vendor": r["kind"] == "vendor",
+                "note": (f"vendor advisory · {r['releases']} product line{'s' if r['releases'] != 1 else ''} · "
+                         if r["kind"] == "vendor" else
+                         f"{r['releases']} release{'s' if r['releases'] != 1 else ''} · ")
+                        + ", ".join(examples),
+                "packages": examples,
+            })
         return rows, totals, "audit"
     groups = m.fanout_breakdown(record["references"])
     rows = sorted(({"label": g, "value": len(ids), "note": ""} for g, ids in groups.items()),
@@ -2535,7 +2596,8 @@ def slide_fanout_downstream(record, output_filename=SLIDE_FILES["fanout_downstre
 _FANOUT_NVD_PANEL_H = 3.8   # inches added under the fan-out bars for the NVD panel
 # Short product names for the panel's release labels ("RHEL 9", "Ubuntu Pro 20.04").
 _FANOUT_RELEASE_SHORT = {"rhel": "RHEL", "rocky": "Rocky", "ol": "Oracle Linux", "oracle": "Oracle Linux",
-                         "ubuntu-pro": "Ubuntu Pro", "wolfi": "Wolfi", "sles": "SLES", "almalinux": "AlmaLinux"}
+                         "ubuntu-pro": "Ubuntu Pro", "wolfi": "Wolfi", "sles": "SLES",
+                         "sles-sap": "SLES for SAP", "slem": "SL Micro", "almalinux": "AlmaLinux"}
 
 
 def _fanout_nvd_panel(fig, height, nvd, product_order, base=0):
@@ -3391,12 +3453,16 @@ def slide_exploitation_trends(stats, anchor_date, anchor_month_complete=False, w
     if not all(s_["trend"] for s_ in (pubs, wild, kev)):
         return
     p_pct, w_pct, k_pct = (_pct(s_["trend"]["annual"]) for s_ in (pubs, wild, kev))
-    since = pubs["above_since"]
+    above_notes = [
+        f"{lbl} above band since {s_['above_since'].strftime('%b %Y')}"
+        for lbl, s_ in (("publications", pubs), ("KEV", kev), ("exploited", wild))
+        if s_.get("above_since")
+    ]
     fig = _slide(
         f"Trend a year: CVE publications {p_pct}, CISA KEV {k_pct}, exploited {w_pct}",
         f"{p['first_lbl']} → {p['last_lbl']}, complete months"
         + (f" + {p['partial']['lbl']} so far (hollow, not fitted)" if p["partial"] else "")
-        + (f"  ·  publications above their band since {since.strftime('%b %Y')}" if since else "")
+        + (f"  ·  {'; '.join(above_notes)}" if above_notes else "")
         + "  ·  log axes, same ratio in every panel  ·  dashed: robust trend (Theil–Sen on log counts), "
         f"shaded ±2σ, ringed: outside it  ·  exploited = wildExploited ∪ KEV",
     )
