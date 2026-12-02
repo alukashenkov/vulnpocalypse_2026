@@ -2,15 +2,9 @@ name: Build & deploy CVE dashboard
 
 on:
   schedule:
-    # Hourly, around the clock. The dashboard reports through the last full UTC
-    # day, so the day's build wants to land shortly after midnight; the gate
-    # passes the first tick delivered at or after 00:30 UTC and stops once that
-    # build has run. GitHub's scheduler is best-effort — it drops ticks and
-    # delivers others hours late, sometimes leaving whole stretches of a day
-    # empty — so every hour is another chance rather than a wasted run: a tick
-    # that finds the day already built exits in seconds. Covering the late hours
-    # is safe now: a tick delivered after midnight no longer burns a slot, it
-    # simply becomes the new day's build.
+    # Hourly, around the clock: each delivered tick is a chance to build or to
+    # start waiting for the next 00:30 UTC (see the gate). GitHub delivers only
+    # a few of these a day, so the hours are not redundant.
     - cron: "30 0-23 * * *"
   workflow_dispatch: {}
 
@@ -22,29 +16,33 @@ permissions:
   pages: write
   id-token: write
 
-# Never run two builds at once; let a newer run supersede a queued one.
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
-  # Decide whether to build this tick. Scheduled runs retry hourly and deploy at
-  # most once per day (stop after the first success), so the day's build lands on
-  # the first tick GitHub actually delivers after 00:30 UTC.
+  # Decide whether to build, and when. The dashboard reports through the last
+  # full UTC day, so each day's build has to run after 00:30 UTC (a short margin
+  # for records published in the day's final minutes to reach the archive).
+  # Data freshness plays no part in the timing: every run downloads a fresh
+  # snapshot and applies a collection-update delta, so it is live to the second.
   #
-  # Data freshness plays no part in that timing: every run downloads a fresh
-  # snapshot and then applies a collection-update delta, so the archive is live
-  # to the second whenever it runs. What the floor protects is the *window* — the
-  # dashboard reports through the last full UTC day, so the run has to sit after
-  # midnight, with a short margin for records published in the day's final
-  # minutes to reach the archive.
+  # GitHub's scheduler cannot be relied on to deliver a tick after 00:30. The
+  # cron below asks for 24 a day; in Nov 2026 it delivered 2-4, hours apart and
+  # at random times (Dec 1 21:45, then nothing at all before 06:49 on Dec 2), so
+  # "build on the first tick after 00:30" left the page a day behind whenever
+  # the night's ticks were dropped. The gate therefore does not wait for a
+  # tick: a tick delivered in the evening, once today's build is done, holds
+  # the runner until 00:30 UTC and then builds the new day itself (sleeping
+  # costs nothing on a public repo). Nearly every day has a tick after 19:00,
+  # and the gate's 6-hour job limit sets that floor (WAIT_MAX). Any later tick
+  # that finds a build done, running, or already waiting for its day exits in
+  # seconds, and a day whose evening went tickless still builds on the first
+  # tick of the morning, as before.
   #
   # The dashboard also freezes on the full-2026 snapshot: scheduled runs stop
   # after 2027-01-01, and any run in 2027 is pinned to the 2026 set via
   # CVE_CUT_OFF_DATE=2026-12-31 (a naive year-boundary run would mishandle the
-  # "current month"). Manual runs (workflow_dispatch) always proceed.
+  # "current month"). Manual runs (workflow_dispatch) always build at once.
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     outputs:
       proceed: ${{ steps.check.outputs.proceed }}
       cutoff: ${{ steps.check.outputs.cutoff }}
@@ -53,44 +51,64 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          WAIT_MAX: "19800"   # 5.5 h: sleep only if 00:30 UTC is this close
         run: |
-          today=$(date -u +%Y-%m-%d)
+          # True if <day>'s build has deployed, or some other run's build is
+          # under way or pending (a waiting gate's build job is listed as
+          # pending, so a tick arriving during the wait defers to it). Runs
+          # from the day before are included: an evening waiter was created
+          # then. A build counts for <day> only if it started on <day>.
+          built_for() {
+            local day=$1 prev ids id taken
+            prev=$(date -u -d "$day - 1 day" +%Y-%m-%d)
+            ids=$(gh api "repos/$REPO/actions/workflows/daily.yml/runs?created=>=${prev}&per_page=100" \
+                  --jq "[.workflow_runs[] | select(.id != $RUN_ID) | .id] | reverse | .[]")
+            for id in $ids; do
+              taken=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq \
+                "any(.jobs[]; .name == \"build-and-deploy\" and ((.conclusion == \"success\" and .started_at >= \"${day}T00:00:00Z\") or .status != \"completed\"))")
+              if [[ "$taken" == "true" ]]; then
+                echo "Build for $day already ran, is running or is waiting (run $id)."
+                return 0
+              fi
+            done
+            return 1
+          }
+
           proceed=true
-          if [[ "${{ github.event_name }}" != "workflow_dispatch" ]]; then
-            if [[ "$today" > "2027-01-01" ]]; then
+          if [[ "$EVENT" != "workflow_dispatch" ]]; then
+            today=$(date -u +%Y-%m-%d)
+            if (( 10#$(date -u +%H%M) < 30 )); then
+              target=$today
+            elif built_for "$today"; then
+              target=$(date -u -d "$today + 1 day" +%Y-%m-%d)
+            else
+              target=""   # today's build is due: run it now
+            fi
+            if [[ -n "$target" ]]; then
+              proceed=false
+              wait=$(( $(date -u -d "${target}T00:30:00Z" +%s) - $(date -u +%s) ))
+              if [[ "$target" > "2027-01-01" ]]; then
+                echo "Frozen on the full-2026 snapshot; skipping."
+              elif (( wait > WAIT_MAX )); then
+                echo "Next build ($target 00:30 UTC) is ${wait}s away; a later tick will take it."
+              elif built_for "$target"; then
+                :
+              else
+                echo "Waiting ${wait}s for $target 00:30 UTC to build that day."
+                sleep "$wait"
+                # A manual run may have built the day meanwhile.
+                if ! built_for "$target"; then proceed=true; fi
+              fi
+            fi
+            if [[ "$(date -u +%Y-%m-%d)" > "2027-01-01" ]]; then
               echo "Frozen on the full-2026 snapshot; skipping."
               proceed=false
-            elif (( 10#$(date -u +%H%M) < 30 )); then
-              # Yesterday has only just closed; give records published in its
-              # last minutes time to reach the archive. A tick this early is a
-              # delayed one from yesterday — the 00:30 tick is right behind it.
-              echo "Before 00:30 UTC; too early to build."
-              proceed=false
-            else
-              # Stop retrying once today's build has deployed — or is under way,
-              # since ticks now cluster around midnight and two arriving minutes
-              # apart would otherwise both build. The current run is excluded:
-              # its own build job is already pending while this gate runs, and
-              # would veto itself.
-              # Check the earliest runs of today first (reverse): the 00:30 UTC
-              # build is usually the oldest run of the day, so reversing lets
-              # subsequent hourly ticks stop on the first API check instead of
-              # scanning every skipped tick before it.
-              ids=$(gh api "repos/$REPO/actions/workflows/daily.yml/runs?created=>=${today}&per_page=50" \
-                    --jq "[.workflow_runs[] | select(.created_at >= \"${today}T00:00:00Z\" and .id != ${{ github.run_id }}) | .id] | reverse | .[]")
-              for id in $ids; do
-                taken=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                  --jq 'any(.jobs[]; .name == "build-and-deploy" and (.conclusion == "success" or .status != "completed"))')
-                if [[ "$taken" == "true" ]]; then
-                  echo "Today's build already ran or is running (run $id); stopping retries."
-                  proceed=false
-                  break
-                fi
-              done
             fi
           fi
           echo "proceed=$proceed" >> "$GITHUB_OUTPUT"
-          if [[ "$today" > "2026-12-31" ]]; then
+          if [[ "$(date -u +%Y-%m-%d)" > "2026-12-31" ]]; then
             echo "cutoff=2026-12-31" >> "$GITHUB_OUTPUT"
           else
             echo "cutoff=" >> "$GITHUB_OUTPUT"
@@ -100,6 +118,11 @@ jobs:
     needs: gate
     if: needs.gate.outputs.proceed == 'true'
     runs-on: ubuntu-latest
+    # Never deploy two builds at once. Job-level, not workflow-level, so a gate
+    # waiting for 00:30 holds no lock and a manual run builds immediately.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
