@@ -30,6 +30,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+import matplotlib.lines
+import matplotlib.patches
 import matplotlib.patheffects as path_effects
 
 from . import monthly as m
@@ -68,10 +70,11 @@ SLIDE_FILES = {
     "candidate_track": "cve_monthly_stats_comparison_candidate_track_slide.png",
     "active_cnas": "cve_monthly_stats_comparison_active_cnas_slide.png",
     "daily_by_month": "cve_monthly_stats_comparison_daily_by_month_slide.png",
-    "status_yearly": "cve_monthly_stats_comparison_status_yearly_slide.png",
-    "status_weekly_absolute": "cve_monthly_stats_comparison_status_weekly_absolute_slide.png",
-    "status_weekly_normalized": "cve_monthly_stats_comparison_status_weekly_normalized_slide.png",
-    "status_by_cna": "cve_monthly_stats_comparison_status_by_cna_slide.png",
+    "status_yearly": "cve_monthly_stats_comparison_nvd_status_yearly_slide.png",
+    "status_weekly_absolute": "cve_monthly_stats_comparison_nvd_status_weekly_absolute_slide.png",
+    "status_weekly_normalized": "cve_monthly_stats_comparison_nvd_status_weekly_normalized_slide.png",
+    "status_by_cna": "cve_monthly_stats_comparison_nvd_status_by_cna_slide.png",
+    "unanalyzed_enrichment_by_cna": "cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna_slide.png",
     "fanin_chrome": "cve_monthly_stats_comparison_fanin_chrome_slide.png",
     "fanin_chrome_estate": "cve_monthly_stats_comparison_fanin_chrome_estate_slide.png",
     "cwe_chrome": "cve_monthly_stats_comparison_cwe_chrome_slide.png",
@@ -1368,7 +1371,7 @@ def slide_status_by_cna(status_cna, anchor_date, output_filename=SLIDE_FILES["st
     ax.set_xlim(0, x_max * 1.12)
     ax.set_ylim(-0.6, n - 0.4)
     ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{int(v):,}"))
-    ax.set_xlabel(f"CVEs published since {start}  ·  labels: share of the CNA's bar", fontsize=F_TICK, color=INK2)
+    ax.set_xlabel(f"CVEs published {start} – {end} (full weeks)  ·  labels: share of the CNA's bar", fontsize=F_TICK, color=INK2)
     ax.spines["left"].set_visible(False)
 
     handles, labels = ax.get_legend_handles_labels()
@@ -1378,6 +1381,128 @@ def slide_status_by_cna(status_cna, anchor_date, output_filename=SLIDE_FILES["st
         handletextpad=0.5, columnspacing=1.4, borderpad=0.6,
     )
     _save(fig, output_filename, "status by CNA")
+
+
+# ── 9c. CNA & ADP enrichment on NVD-unanalyzed CVEs, by CNA ──────────────────
+
+def slide_unanalyzed_enrichment_by_cna(
+    unanalyzed_enrichment_cna,
+    anchor_date,
+    output_filename=SLIDE_FILES["unanalyzed_enrichment_by_cna"],
+):
+    """16:9 slide companion to ``slide_status_by_cna``: for CVEs published
+    ``STATUS_CNA_START`` through the last full week's Sunday that are not in
+    Analyzed or Modified status, shows each top CNA's CVSS, CWE, and CPE
+    coverage from either the CNA (solid) or an ADP (hatched extension)."""
+    p = m._prep_unanalyzed_enrichment_by_cna(unanalyzed_enrichment_cna, anchor_date)
+    if p is None:
+        return
+    rows = p["rows"]
+    metrics_spec = p["metrics_spec"]
+    n = len(rows)
+    named = [r for r in rows if not r["pooled"]]
+    has_pooled = bool(rows and rows[0]["pooled"])
+
+    cvss_all = p["all_metrics"]["cvss"]["pct"]
+    cwe_all = p["all_metrics"]["cwe"]["pct"]
+    cpe_all = p["all_metrics"]["cpe"]["pct"]
+    all3 = p["all_three_pct"]
+    start = date.fromisoformat(p["start_str"]).strftime("%-d %b %Y")
+    end = date.fromisoformat(p["end_str"]).strftime("%-d %b %Y")
+
+    # Half-up rounding avoids banker's rounding contradicting the 1-decimal header (e.g. 35.5% -> 36%).
+    title = (
+        f"NVD-unanalyzed CVEs mostly carry CVSS ({int(cvss_all + 0.5)}%) and CWE ({int(cwe_all + 0.5)}%), "
+        f"rarely CPE ({int(cpe_all + 0.5)}%)"
+    )
+    subtitle = (
+        f"{p['all_total']:,} unanalyzed CVEs ({start} – {end}, full weeks)  ·  "
+        f"only {int(all3 + 0.5)}% carry all three  ·  "
+        f"top {len(named)} CNAs + Others"
+    )
+    fig = _slide(title, subtitle)
+
+    legend_y = 0.075
+    axes_bottom = 0.16
+    axes_top = CONTENT_TOP - 0.015
+    gs = fig.add_gridspec(
+        1, 4,
+        width_ratios=[0.28, 1.0, 1.0, 1.0],
+        wspace=0.09,
+        left=0.175, right=0.965, top=axes_top, bottom=axes_bottom,
+    )
+    ax_cnt = fig.add_subplot(gs[0, 0])
+    axes = [fig.add_subplot(gs[0, i + 1], sharey=ax_cnt) for i in range(3)]
+
+    y = np.arange(n)[::-1]
+    bar_h = 0.74
+
+    ax_cnt.set_facecolor(BG)
+    ax_cnt.set_xlim(0, 1)
+    ax_cnt.set_ylim(-0.6, n - 0.4)
+    ax_cnt.set_yticks(y)
+    ax_cnt.set_yticklabels([r["name"] for r in rows], fontsize=F_TICK, fontweight="bold", color="#E0E0E0")
+    if has_pooled:
+        ax_cnt.get_yticklabels()[0].set_color(INK2)
+    ax_cnt.tick_params(axis="y", length=0, pad=8)
+    ax_cnt.set_xticks([])
+    for spine in ax_cnt.spines.values():
+        spine.set_visible(False)
+    for i, r in enumerate(rows):
+        ax_cnt.text(
+            0.90, y[i], f"{r['total']:,}", ha="right", va="center",
+            fontsize=F_SMALL + 0.5, fontweight="bold",
+            color=INK2 if r["pooled"] else "#E0E0E0",
+        )
+    ax_cnt.set_title("Unanalyzed", fontsize=F_SMALL + 1.0, fontweight="bold", color=INK2, loc="right", pad=8)
+
+    for ax, (key, label, cna_color, adp_color) in zip(axes, metrics_spec):
+        _style_axes(ax)
+        ax.grid(False, axis="y")
+        ax.spines["left"].set_visible(False)
+
+        cna_vals = np.array([r["metrics"][key]["cna_pct"] for r in rows], dtype=float)
+        adp_vals = np.array([r["metrics"][key]["adp_only_pct"] for r in rows], dtype=float)
+        tot_vals = np.array([r["metrics"][key]["pct"] for r in rows], dtype=float)
+
+        ax.barh(y, np.full(n, 100.0), bar_h, color="#2A2A2A", edgecolor="none", zorder=1)
+        ax.barh(y, cna_vals, bar_h, color=cna_color, edgecolor=BG, linewidth=1.0, alpha=0.95, zorder=3)
+        if np.any(adp_vals > 0):
+            ax.barh(
+                y, adp_vals, bar_h, left=cna_vals, color=adp_color,
+                edgecolor=BG, linewidth=1.0, hatch="////", alpha=0.95, zorder=3,
+            )
+
+        all_pct = p["all_metrics"][key]["pct"]
+        ax.axvline(all_pct, color="#E0E0E0", linestyle="--", linewidth=1.2, alpha=0.65, zorder=4)
+
+        for i, r in enumerate(rows):
+            mt = r["metrics"][key]
+            txt = ax.text(
+                min(tot_vals[i], 100.0) + 2.5, y[i], mt["label"],
+                ha="left", va="center", fontsize=F_SMALL, fontweight="bold",
+                color=INK3 if mt["count"] == 0 else "#E8E8E8",
+                zorder=6,
+            )
+            txt.set_path_effects([path_effects.withStroke(linewidth=3.5, foreground=BG)])
+
+        ax.set_xlim(0, 126)
+        ax.set_xticks([0, 50, 100])
+        ax.set_xticklabels(["0%", "50%", "100%"], fontsize=F_SMALL + 0.5, color=INK2)
+        ax.tick_params(axis="y", left=False, labelleft=False)
+        ax.set_title(f"{label} ({all_pct:.1f}% overall)", fontsize=F_TICK + 1.0, fontweight="bold", color=cna_color, pad=8)
+
+    legend_handles = [
+        matplotlib.patches.Patch(facecolor="#9EA8B3", edgecolor=BG, label="Provided by CNA"),
+        matplotlib.patches.Patch(facecolor="#CBD2D9", edgecolor=BG, hatch="////", label="Added by ADP (no CNA value)"),
+        matplotlib.lines.Line2D([0], [0], color="#E0E0E0", linestyle="--", linewidth=1.3, alpha=0.8, label="Overall average (all unanalyzed CVEs)"),
+    ]
+    fig.legend(
+        handles=legend_handles, loc="center", bbox_to_anchor=(0.54, legend_y), ncol=3,
+        facecolor="#262626", edgecolor="#444444", fontsize=F_SMALL + 0.5,
+        handletextpad=0.5, columnspacing=1.6, borderpad=0.6,
+    )
+    _save(fig, output_filename, "unanalyzed enrichment by CNA")
 
 
 # ── 10. Chrome fan-in: every release, one restart ───────────────────────────
@@ -4249,6 +4374,7 @@ _RENDERERS = [
     ("status_weekly", slide_status_weekly_absolute),
     ("status_weekly", slide_status_weekly_normalized),
     ("status_by_cna", slide_status_by_cna),
+    ("unanalyzed_enrichment_by_cna", slide_unanalyzed_enrichment_by_cna),
     ("candidate_track", slide_candidate_track),
     ("fanin_chrome", slide_fanin_chrome),
     ("fanin_chrome", slide_fanin_chrome_estate),      # reads the CSV the line above writes

@@ -228,9 +228,10 @@ CHART_FILES = [
     "cve_monthly_stats_comparison_incomplete_month.png",
     "cve_monthly_stats_comparison_active_cnas.png",
     "cve_monthly_stats_comparison_projection.png",
-    "cve_monthly_stats_comparison_status_yearly.png",
-    "cve_monthly_stats_comparison_status_weekly.png",
-    "cve_monthly_stats_comparison_status_by_cna.png",
+    "cve_monthly_stats_comparison_nvd_status_yearly.png",
+    "cve_monthly_stats_comparison_nvd_status_weekly.png",
+    "cve_monthly_stats_comparison_nvd_status_by_cna.png",
+    "cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna.png",
     "cve_monthly_stats_comparison_exploitation_trends.png",
     "cve_monthly_stats_comparison_exploitation_sankey.png",
     "cve_monthly_stats_comparison_candidate_track.png",
@@ -247,9 +248,10 @@ CHART_LINKS = {
     "cve_monthly_stats_comparison_active_cnas.png": ("active-cnas", "Active CNAs by month"),
     "cve_monthly_stats_comparison_incomplete_month.png": ("month-comparison", "Month-to-month comparison"),
     "cve_monthly_stats_comparison_projection.png": ("projection", "Year-end projections"),
-    "cve_monthly_stats_comparison_status_yearly.png": ("nvd-status-yearly", "NVD status by year"),
-    "cve_monthly_stats_comparison_status_weekly.png": ("nvd-status-weekly", "NVD status by week"),
-    "cve_monthly_stats_comparison_status_by_cna.png": ("nvd-status-cna", "NVD status by CNA"),
+    "cve_monthly_stats_comparison_nvd_status_yearly.png": ("nvd-status-yearly", "NVD status by year"),
+    "cve_monthly_stats_comparison_nvd_status_weekly.png": ("nvd-status-weekly", "NVD status by week"),
+    "cve_monthly_stats_comparison_nvd_status_by_cna.png": ("nvd-status-cna", "NVD status by CNA"),
+    "cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna.png": ("nvd-unanalyzed-enrichment", "NVD-unanalyzed enrichment by CNA"),
     "cve_monthly_stats_comparison_exploitation_trends.png": ("exploitation", "Exploitation vs volume"),
     "cve_monthly_stats_comparison_exploitation_sankey.png": ("exploitation-age", "When exploited CVEs were published"),
     "cve_monthly_stats_comparison_candidate_track.png": ("reserved", "Reserved but unpublished"),
@@ -265,9 +267,10 @@ CHART_GROUPS = {
     "cve_monthly_stats_comparison_incomplete_month.png": "Volume",
     "cve_monthly_stats_comparison_active_cnas.png": "Volume",
     "cve_monthly_stats_comparison_projection.png": "Volume",
-    "cve_monthly_stats_comparison_status_yearly.png": "NVD status",
-    "cve_monthly_stats_comparison_status_weekly.png": "NVD status",
-    "cve_monthly_stats_comparison_status_by_cna.png": "NVD status",
+    "cve_monthly_stats_comparison_nvd_status_yearly.png": "NVD status",
+    "cve_monthly_stats_comparison_nvd_status_weekly.png": "NVD status",
+    "cve_monthly_stats_comparison_nvd_status_by_cna.png": "NVD status",
+    "cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna.png": "NVD status",
     "cve_monthly_stats_comparison_exploitation_trends.png": "Beyond the count",
     "cve_monthly_stats_comparison_exploitation_sankey.png": "Beyond the count",
     "cve_monthly_stats_comparison_candidate_track.png": "Beyond the count",
@@ -396,7 +399,7 @@ CHART_CAPTIONS = {
         "top: CVEs exploited while their IDs are still only reserved, with no "
         "published record to read. That queue is next."
     ),
-    "cve_monthly_stats_comparison_status_yearly.png": (
+    "cve_monthly_stats_comparison_nvd_status_yearly.png": (
         "Counting is one thing; looking is another. Every CVE published carries an "
         "NVD status that says how far the analysts got with it, and this stacks a "
         "year's worth of them into one bar. The blue is what NVD has actually "
@@ -405,7 +408,7 @@ CHART_CAPTIONS = {
         "how the bars grow, and watch how much of each new bar is anything other "
         "than blue."
     ),
-    "cve_monthly_stats_comparison_status_weekly.png": (
+    "cve_monthly_stats_comparison_nvd_status_weekly.png": (
         "The same statuses, week by week, full weeks only. The top chart is the "
         "raw count, so the spikes are the weeks that hurt. The bottom chart "
         "squeezes every week to the same height, so what is left is the mix: how "
@@ -413,16 +416,30 @@ CHART_CAPTIONS = {
         "much is still sitting in the queue. When the warm band at the top grows, "
         "the backlog is growing faster than the analysts."
     ),
-    "cve_monthly_stats_comparison_status_by_cna.png": (
+    "cve_monthly_stats_comparison_nvd_status_by_cna.png": (
         "Same statuses, third cut: whose CVEs they are. Every CVE published since "
-        "the first of January, grouped by the CNA that issued it, one bar per "
-        "publisher, as long as its volume. The fifteen biggest publishers get a "
-        "row of their own; everyone else shares the top one. The numbers inside "
-        "a bar are that publisher's own mix in percent. "
+        "the first of January through the last full week, grouped by the CNA that "
+        "issued it, one bar per publisher, as long as its volume. The fifteen "
+        "biggest publishers get a row of their own; everyone else shares the top "
+        "one. The numbers inside a bar are that publisher's own mix in percent. "
         "Blue is what NVD analysed, gray is what it deferred without a look, "
         "and the warm colors are the queue. Read down the gray: some publishers "
         "are waved through almost wholesale, others barely at all. Read down the "
         "warm colors to see whose backlog it actually is."
+    ),
+    "cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna.png": (
+        "And when NVD has not analysed a CVE — deferred or still sitting in the "
+        "queue — what enrichment did the CVE Program itself actually ship? This "
+        "takes the same full-weeks window since the first of January, keeps only "
+        "the CVEs NVD has not analysed (excluding Analyzed, Modified, Rejected, "
+        "and Reserved), and ranks the fifteen biggest publishers by that "
+        "unanalyzed volume with everyone else pooled at the top. Each column "
+        "measures the share of a CNA's unanalyzed records carrying CVSS, CWE, or "
+        "CPE provided by either the CNA itself (solid) or an ADP such as CISA "
+        "Vulnrichment where the CNA left the field blank (hatched). Dashed lines "
+        "mark the average across all unanalyzed CVEs. Read across the three "
+        "columns to see where CNA and ADP enrichment fills the NVD gap — and "
+        "where it falls short."
     ),
     "cve_monthly_stats_comparison_candidate_track.png": (
         "And here is the part nobody counts. These are CVE IDs already reserved "
@@ -3444,11 +3461,28 @@ STATUS_COLORS = {
 }
 # The statuses that mean "NVD has not looked at this yet".
 STATUS_QUEUE = ("Undergoing Analysis", "Awaiting Analysis", "Received")
-# The per-CNA status chart: every CVE published from this day to the anchor,
-# grouped by CNA, the top TOP_N named and the rest pooled into one "Others" row.
+# The per-CNA status charts: every CVE published from this day through the
+# Sunday ending the last full week on or before the anchor (matching the weekly
+# status chart's full-weeks cutoff), grouped by CNA, the top TOP_N named and
+# the rest pooled into one "Others" row.
 STATUS_CNA_START = "2026-01-01"
 # Left-to-right order of the per-CNA bars: analysed, then the queue, then deferred.
 STATUS_CNA_ORDER = list(STATUS_BAR_ORDER)
+# The three enrichment fields measured on non-Analyzed/non-Modified CVEs
+# (provided by either the CNA or an ADP): (key, label, solid CNA color, lighter ADP color).
+# Colors align with the NVD status palette (Analyzed/Modified blues, queue warm orange/yellow)
+# plus the dashboard's C_GREEN for CPE.
+UNANALYZED_ENRICHMENT_METRICS = (
+    ("cvss", "CVSS", STATUS_COLORS["Analyzed"], STATUS_COLORS["Modified"]),
+    ("cwe",  "CWE",  STATUS_COLORS["Awaiting Analysis"], STATUS_COLORS["Undergoing Analysis"]),
+    ("cpe",  "CPE",  C_GREEN, "#7BED9F"),
+)
+
+
+def _last_full_week_sunday(anchor_date):
+    """Sunday ending the last complete Mon–Sun week on or before ``anchor_date``."""
+    anchor = date.fromisoformat(anchor_date[:10])
+    return anchor - timedelta(days=(anchor.weekday() + 1) % 7)
 
 # ── Sankey lane colors ───────────────────────────────────────────────────────
 # A lane's color belongs to its *place* in the ranking, not to the CNA's name.
@@ -3761,6 +3795,7 @@ def _merge_scan_acc(
     status_yearly,
     status_weekly,
     status_cna,
+    unanalyzed_enrichment_cna,
     chrome_cves,
     android_cves,
     fanout_records,
@@ -3805,6 +3840,8 @@ def _merge_scan_acc(
             status_weekly[wk].update(c)
         for cna, c in acc["status_cna"].items():
             status_cna[cna].update(c)
+        for cna, c in acc["unanalyzed_enrichment_cna"].items():
+            unanalyzed_enrichment_cna[cna].update(c)
         chrome_cves.extend(acc["chrome_cves"])
         android_cves.extend(acc["android_cves"])
         fanout_records.update(acc["fanout_records"])
@@ -3850,8 +3887,14 @@ def count_monthly_cves(file_path, cut_off_date=None):
     status_yearly = collections.defaultdict(collections.Counter)
     status_weekly = collections.defaultdict(collections.Counter)
     # status_cna[cna_name][vulnStatus] = count, for the per-CNA status chart:
-    # the same records as above, published STATUS_CNA_START through the anchor.
+    # the same records as above, published STATUS_CNA_START through the Sunday
+    # ending the last full week on or before the anchor.
     status_cna = collections.defaultdict(collections.Counter)
+    # unanalyzed_enrichment_cna[cna_name][metric_key] = count, for the companion
+    # chart of CVEs published STATUS_CNA_START..last_full_week_sunday not in
+    # Analyzed/Modified status: how many carry CVSS, CWE, or CPE from either
+    # the CNA or an ADP.
+    unanalyzed_enrichment_cna = collections.defaultdict(collections.Counter)
     # chrome_cves: one row per Chrome-CNA CVE of the anchor year — {"id", "day",
     # "posts": [release-post paths], "advisories": [GCSA ids], "versions":
     # [Chrome versions], "fix_version": the version its description names,
@@ -3937,12 +3980,14 @@ def count_monthly_cves(file_path, cut_off_date=None):
 
     start_time = time.time()
 
+    status_cna_end = _last_full_week_sunday(anchor_date_str).isoformat()
     scan_cfg = {
         "anchor_date_str": anchor_date_str,
         "anchor_year": anchor_year,
         "current_day": current_day,
         "status_start_year": STATUS_START_YEAR,
         "status_cna_start": STATUS_CNA_START,
+        "status_cna_end": status_cna_end,
         "epss_min_year": int(anchor_year) - EPSS_ROWS_YEARS_BACK,
         "chrome_cna": CHROME_CNA,
         "android_cna": ANDROID_CNA,
@@ -4003,6 +4048,7 @@ def count_monthly_cves(file_path, cut_off_date=None):
             stats, partial_stats, daily_counts_2025, daily_counts_2026,
             daily_cna_counts_2026, daily_counts, daily_counts_kernel,
             candidate_stats, status_yearly, status_weekly, status_cna,
+            unanalyzed_enrichment_cna,
             chrome_cves, android_cves, fanout_records, epss_rows,
             wild_first_seen, wild_sources, wild_cve_first_seen,
             exploited_cve_published, exploited_cve_candidate,
@@ -4020,6 +4066,7 @@ def count_monthly_cves(file_path, cut_off_date=None):
                 stats, partial_stats, daily_counts_2025, daily_counts_2026,
                 daily_cna_counts_2026, daily_counts, daily_counts_kernel,
                 candidate_stats, status_yearly, status_weekly, status_cna,
+                unanalyzed_enrichment_cna,
                 chrome_cves, android_cves, fanout_records, epss_rows,
                 wild_first_seen, wild_sources, wild_cve_first_seen,
                 exploited_cve_published, exploited_cve_candidate,
@@ -4059,6 +4106,7 @@ def count_monthly_cves(file_path, cut_off_date=None):
                 for counter in by_year.values():
                     _fold(counter)
         _fold(status_cna)             # label -> Counter; Counter += Counter merges
+        _fold(unanalyzed_enrichment_cna)
         _fold(daily_cna_counts_2026)
         n = sum(resolved_labels.values())
         print(f"Resolved {n:,} records labelled with an assigner address from their "
@@ -4087,6 +4135,7 @@ def count_monthly_cves(file_path, cut_off_date=None):
         "status_yearly": status_yearly,
         "status_weekly": status_weekly,
         "status_cna": status_cna,
+        "unanalyzed_enrichment_cna": unanalyzed_enrichment_cna,
         "chrome_cves": chrome_cves,
         "android_cves": android_cves,
         "fanout_records": fanout_records,
@@ -7713,10 +7762,9 @@ def _prep_status_weekly(status_weekly, anchor_date):
     after ``STATUS_WEEKLY_START`` and ends on the Sunday of the last week that
     is *entirely* on or before the anchor — a week still running is never drawn.
     """
-    anchor = date.fromisoformat(anchor_date[:10])
     first = date.fromisoformat(STATUS_WEEKLY_START)
     first += timedelta(days=(7 - first.weekday()) % 7)      # first Monday on/after
-    last_sunday = anchor - timedelta(days=(anchor.weekday() + 1) % 7)
+    last_sunday = _last_full_week_sunday(anchor_date)
     last_start = last_sunday - timedelta(days=6)
     weeks = []
     w = first
@@ -7750,7 +7798,7 @@ def _write_status_csvs(status_yearly, status_weekly):
     """Local-only CSV companions of the two status charts (all statuses, every
     week/year counted, the way the standalone script wrote them)."""
     all_statuses = sorted({s for c in status_yearly.values() for s in c} | {s for c in status_weekly.values() for s in c})
-    with open("cve_monthly_stats_comparison_status_yearly_counts.csv", "w", newline="") as f:
+    with open("cve_monthly_stats_comparison_nvd_status_yearly_counts.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["year"] + all_statuses + ["total"])
         writer.writeheader()
         for year in sorted(status_yearly):
@@ -7758,7 +7806,7 @@ def _write_status_csvs(status_yearly, status_weekly):
             row = {"year": year, "total": sum(counts.values())}
             row.update({s: counts.get(s, 0) for s in all_statuses})
             writer.writerow(row)
-    with open("cve_monthly_stats_comparison_status_weekly_counts.csv", "w", newline="") as f:
+    with open("cve_monthly_stats_comparison_nvd_status_weekly_counts.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["week_start"] + all_statuses + ["total"])
         writer.writeheader()
         for week in sorted(status_weekly):
@@ -7766,7 +7814,7 @@ def _write_status_csvs(status_yearly, status_weekly):
             row = {"week_start": week, "total": sum(counts.values())}
             row.update({s: counts.get(s, 0) for s in all_statuses})
             writer.writerow(row)
-    saved_files_log.append(f"Saved status CSVs to {os.path.abspath('cve_monthly_stats_comparison_status_weekly_counts.csv')} and cve_monthly_stats_comparison_status_yearly_counts.csv")
+    saved_files_log.append(f"Saved status CSVs to {os.path.abspath('cve_monthly_stats_comparison_nvd_status_weekly_counts.csv')} and cve_monthly_stats_comparison_nvd_status_yearly_counts.csv")
 
 
 def _write_fanout_csv(fanout_records, output_filename="cve_monthly_stats_comparison_fanout_downstream.csv"):
@@ -7811,7 +7859,7 @@ def _write_fanout_csv(fanout_records, output_filename="cve_monthly_stats_compari
     saved_files_log.append(f"Saved fan-out shortlist CSV to {os.path.abspath(output_filename)}")
 
 
-def plot_status_yearly_bar(status_yearly, anchor_date, output_filename="cve_monthly_stats_comparison_status_yearly.png"):
+def plot_status_yearly_bar(status_yearly, anchor_date, output_filename="cve_monthly_stats_comparison_nvd_status_yearly.png"):
     """Yearly stacked bar chart of NVD statuses, ``STATUS_START_YEAR`` through
     the anchor year. Ported from cve_status_stats.py; the years run to the
     anchor (the last full day) like every other chart here."""
@@ -7883,7 +7931,7 @@ def plot_status_yearly_bar(status_yearly, anchor_date, output_filename="cve_mont
     saved_files_log.append(f"Yearly status bar chart saved to {os.path.abspath(output_filename)}")
 
 
-def plot_status_stacked_charts(status_weekly, anchor_date, output_filename="cve_monthly_stats_comparison_status_weekly.png"):
+def plot_status_stacked_charts(status_weekly, anchor_date, output_filename="cve_monthly_stats_comparison_nvd_status_weekly.png"):
     """Absolute and normalized weekly stacked-area charts of NVD statuses in one
     figure, sharing a legend. Ported from cve_status_stats.py; the weeks run
     from the first full week of ``STATUS_WEEKLY_START`` to the last full week
@@ -7999,11 +8047,11 @@ def _prep_status_by_cna(status_cna, anchor_date):
         "named_total": sum(r["total"] for r in rows if not r["pooled"]),
         "x_max": max(r["total"] for r in rows),
         "start_str": STATUS_CNA_START,
-        "end_str": anchor_date[:10],
+        "end_str": _last_full_week_sunday(anchor_date).isoformat(),
     }
 
 
-def _write_status_by_cna_csv(status_cna, output_filename="cve_monthly_stats_comparison_status_by_cna_counts.csv"):
+def _write_status_by_cna_csv(status_cna, output_filename="cve_monthly_stats_comparison_nvd_status_by_cna_counts.csv"):
     """Local-only CSV companion of the per-CNA status chart: every CNA of the
     window, every status it carries, biggest publisher first."""
     all_statuses = sorted({s for c in status_cna.values() for s in c})
@@ -8018,12 +8066,13 @@ def _write_status_by_cna_csv(status_cna, output_filename="cve_monthly_stats_comp
     saved_files_log.append(f"Saved per-CNA status CSV to {os.path.abspath(output_filename)}")
 
 
-def plot_status_by_cna(status_cna, anchor_date, output_filename="cve_monthly_stats_comparison_status_by_cna.png"):
+def plot_status_by_cna(status_cna, anchor_date, output_filename="cve_monthly_stats_comparison_nvd_status_by_cna.png"):
     """Horizontal stacked bars in absolute counts: every CVE published
-    ``STATUS_CNA_START`` through the anchor by NVD status, one bar per
-    top-``TOP_N`` CNA under a pooled "Others" bar on top. Each segment carries
-    its share of the CNA's bar in percent. The companion of the weekly status
-    chart — same statuses, same colors, cut by publisher instead of by week."""
+    ``STATUS_CNA_START`` through the last full week's Sunday by NVD status,
+    one bar per top-``TOP_N`` CNA under a pooled "Others" bar on top. Each
+    segment carries its share of the CNA's bar in percent. The companion of
+    the weekly status chart — same statuses, same colors, same full-weeks
+    cutoff, cut by publisher instead of by week."""
     p = _prep_status_by_cna(status_cna, anchor_date)
     if p is None:
         return
@@ -8101,6 +8150,286 @@ def plot_status_by_cna(status_cna, anchor_date, output_filename="cve_monthly_sta
     plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
     plt.close()
     saved_files_log.append(f"Per-CNA status chart saved to {os.path.abspath(output_filename)}")
+
+
+def _fmt_enrichment_pct(count, total):
+    """Compact, honest percentage label: distinguishes true 0%/100% from <1%/>99%."""
+    if total <= 0 or count <= 0:
+        return "0%"
+    if count >= total:
+        return "100%"
+    pct = count / total * 100.0
+    if pct < 0.5:
+        return "<1%"
+    if pct >= 99.5:
+        return ">99%"
+    return f"{pct:.0f}%"
+
+
+def _prep_unanalyzed_enrichment_by_cna(unanalyzed_enrichment_cna, anchor_date):
+    """Everything ``plot_unanalyzed_enrichment_by_cna`` draws, before any layout;
+    ``None`` when there is nothing to draw. Shared with the slide renderer.
+
+    Ranks CNAs by volume of CVEs published ``STATUS_CNA_START`` through the
+    Sunday ending the last full week on or before the anchor that are NOT in
+    Analyzed or Modified status (excluding Rejected and Reserved/candidate
+    records, matching ``status_by_cna``). The top ``TOP_N`` get a row of their
+    own below a pooled "Others" row on top. For each row, computes the share of
+    unanalyzed CVEs carrying CVSS, CWE, and CPE provided by either the CNA or
+    an ADP (split into CNA-provided and ADP-only).
+    """
+    per_cna = []
+    for cna, counts in unanalyzed_enrichment_cna.items():
+        total = counts.get("total", 0)
+        if total > 0:
+            per_cna.append((cna, total, counts))
+    if not per_cna:
+        return None
+    per_cna.sort(key=lambda r: (-r[1], r[0]))
+    named, tail = per_cna[:TOP_N], per_cna[TOP_N:]
+
+    metric_keys = [k for k, _, _, _ in UNANALYZED_ENRICHMENT_METRICS]
+
+    def _build_row(name, counts, pooled=0):
+        total = counts.get("total", 0)
+        metrics = {}
+        for k in metric_keys:
+            any_n = counts.get(k, 0)
+            cna_n = counts.get(f"{k}_cna", 0)
+            adp_only_n = counts.get(f"{k}_adp_only", 0)
+            metrics[k] = {
+                "count": any_n,
+                "cna_count": cna_n,
+                "adp_only_count": adp_only_n,
+                "pct": any_n / total * 100.0 if total else 0.0,
+                "cna_pct": cna_n / total * 100.0 if total else 0.0,
+                "adp_only_pct": adp_only_n / total * 100.0 if total else 0.0,
+                "label": _fmt_enrichment_pct(any_n, total),
+            }
+        all_three_n = counts.get("all_three", 0)
+        return {
+            "name": name,
+            "total": total,
+            "pooled": pooled,
+            "metrics": metrics,
+            "all_three": all_three_n,
+            "all_three_pct": all_three_n / total * 100.0 if total else 0.0,
+        }
+
+    rows = [_build_row(cna, counts) for cna, _, counts in named]
+    if tail:
+        pooled_counts = collections.Counter()
+        for _, _, c in tail:
+            pooled_counts.update(c)
+        rows.insert(0, _build_row(f"Others ({len(tail):,} CNAs)", pooled_counts, pooled=len(tail)))
+
+    all_counts = collections.Counter()
+    for _, _, c in per_cna:
+        all_counts.update(c)
+    all_total = all_counts.get("total", 0)
+    all_metrics = {}
+    for k in metric_keys:
+        any_n = all_counts.get(k, 0)
+        cna_n = all_counts.get(f"{k}_cna", 0)
+        adp_only_n = all_counts.get(f"{k}_adp_only", 0)
+        all_metrics[k] = {
+            "count": any_n,
+            "cna_count": cna_n,
+            "adp_only_count": adp_only_n,
+            "pct": any_n / all_total * 100.0 if all_total else 0.0,
+            "cna_pct": cna_n / all_total * 100.0 if all_total else 0.0,
+            "adp_only_pct": adp_only_n / all_total * 100.0 if all_total else 0.0,
+            "label": _fmt_enrichment_pct(any_n, all_total),
+        }
+    return {
+        "rows": rows,
+        "metrics_spec": list(UNANALYZED_ENRICHMENT_METRICS),
+        "all_total": all_total,
+        "all_metrics": all_metrics,
+        "all_three_pct": all_counts.get("all_three", 0) / all_total * 100.0 if all_total else 0.0,
+        "named_total": sum(r["total"] for r in rows if not r["pooled"]),
+        "cna_count": len(per_cna),
+        "start_str": STATUS_CNA_START,
+        "end_str": _last_full_week_sunday(anchor_date).isoformat(),
+    }
+
+
+def _write_unanalyzed_enrichment_by_cna_csv(
+    unanalyzed_enrichment_cna,
+    output_filename="cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna.csv",
+):
+    """Local-only CSV companion of the unanalyzed-enrichment chart: every CNA
+    of the window with at least one non-Analyzed/non-Modified CVE."""
+    rows = sorted(
+        ((cna, c) for cna, c in unanalyzed_enrichment_cna.items() if c.get("total", 0) > 0),
+        key=lambda kv: (-kv[1]["total"], kv[0]),
+    )
+    fieldnames = [
+        "cna", "unanalyzed_total",
+        "cvss_count", "cvss_pct", "cvss_cna_count", "cvss_adp_only_count",
+        "cwe_count", "cwe_pct", "cwe_cna_count", "cwe_adp_only_count",
+        "cpe_count", "cpe_pct", "cpe_cna_count", "cpe_adp_only_count",
+        "all_three_count", "all_three_pct",
+    ]
+    with open(output_filename, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for cna, c in rows:
+            t = c["total"]
+            writer.writerow({
+                "cna": cna,
+                "unanalyzed_total": t,
+                "cvss_count": c.get("cvss", 0),
+                "cvss_pct": round(c.get("cvss", 0) / t * 100.0, 2),
+                "cvss_cna_count": c.get("cvss_cna", 0),
+                "cvss_adp_only_count": c.get("cvss_adp_only", 0),
+                "cwe_count": c.get("cwe", 0),
+                "cwe_pct": round(c.get("cwe", 0) / t * 100.0, 2),
+                "cwe_cna_count": c.get("cwe_cna", 0),
+                "cwe_adp_only_count": c.get("cwe_adp_only", 0),
+                "cpe_count": c.get("cpe", 0),
+                "cpe_pct": round(c.get("cpe", 0) / t * 100.0, 2),
+                "cpe_cna_count": c.get("cpe_cna", 0),
+                "cpe_adp_only_count": c.get("cpe_adp_only", 0),
+                "all_three_count": c.get("all_three", 0),
+                "all_three_pct": round(c.get("all_three", 0) / t * 100.0, 2),
+            })
+    saved_files_log.append(f"Saved per-CNA unanalyzed enrichment CSV to {os.path.abspath(output_filename)}")
+
+
+def plot_unanalyzed_enrichment_by_cna(
+    unanalyzed_enrichment_cna,
+    anchor_date,
+    output_filename="cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna.png",
+):
+    """Three aligned horizontal-bar panels (CVSS, CWE, CPE): share of each
+    CNA's NVD-unanalyzed CVEs (published ``STATUS_CNA_START`` through the
+    Sunday ending the last full week on or before the anchor, not in Analyzed
+    or Modified status) that carry each field from either the CNA (solid) or
+    an ADP (hatched extension)."""
+    p = _prep_unanalyzed_enrichment_by_cna(unanalyzed_enrichment_cna, anchor_date)
+    if p is None:
+        return
+    rows = p["rows"]
+    metrics_spec = p["metrics_spec"]
+    n = len(rows)
+
+    plt.style.use("dark_background")
+    fig = plt.figure(figsize=(16, 11), facecolor="#1E1E1E")
+    gs = fig.add_gridspec(
+        1, 4,
+        width_ratios=[0.30, 1.0, 1.0, 1.0],
+        wspace=0.09,
+        left=0.175, right=0.975, top=0.875, bottom=0.165,
+    )
+    ax_cnt = fig.add_subplot(gs[0, 0])
+    axes = [fig.add_subplot(gs[0, i + 1], sharey=ax_cnt) for i in range(3)]
+
+    y = np.arange(n)[::-1]  # pooled "Others" row on top, then top CNAs descending
+    bar_h = 0.72
+    has_pooled = bool(rows and rows[0]["pooled"])
+
+    # Left metadata column: CNA names as y-tick labels + right-aligned unanalyzed counts
+    ax_cnt.set_facecolor("#1E1E1E")
+    ax_cnt.set_xlim(0, 1)
+    ax_cnt.set_ylim(-0.6, n - 0.4)
+    ax_cnt.set_yticks(y)
+    ax_cnt.set_yticklabels([r["name"] for r in rows], fontsize=14.5, fontweight="bold", color="#E0E0E0")
+    if has_pooled:
+        ax_cnt.get_yticklabels()[0].set_color("#A4B0BE")
+    ax_cnt.tick_params(axis="y", length=0, pad=10)
+    ax_cnt.set_xticks([])
+    for spine in ax_cnt.spines.values():
+        spine.set_visible(False)
+    for i, r in enumerate(rows):
+        ax_cnt.text(
+            0.90, y[i], f"{r['total']:,}", ha="right", va="center",
+            fontsize=13.5, fontweight="bold",
+            color="#A4B0BE" if r["pooled"] else "#E0E0E0",
+        )
+    ax_cnt.set_title(
+        "Unanalyzed", fontsize=14.5, fontweight="bold", color="#A4B0BE",
+        loc="right", pad=12,
+    )
+
+    for ax, (key, label, cna_color, adp_color) in zip(axes, metrics_spec):
+        ax.set_facecolor("#1E1E1E")
+        cna_vals = np.array([r["metrics"][key]["cna_pct"] for r in rows], dtype=float)
+        adp_vals = np.array([r["metrics"][key]["adp_only_pct"] for r in rows], dtype=float)
+        tot_vals = np.array([r["metrics"][key]["pct"] for r in rows], dtype=float)
+
+        # Background 100% track so 0% rows stay visually aligned across columns
+        ax.barh(y, np.full(n, 100.0), bar_h, color="#2A2A2A", edgecolor="none", zorder=1)
+        # Solid bar: provided by CNA
+        ax.barh(
+            y, cna_vals, bar_h, color=cna_color,
+            edgecolor="#1E1E1E", linewidth=1.2, alpha=0.92, zorder=3,
+        )
+        # Hatched extension: added by ADP where CNA omitted the field
+        if np.any(adp_vals > 0):
+            ax.barh(
+                y, adp_vals, bar_h, left=cna_vals, color=adp_color,
+                edgecolor="#1E1E1E", linewidth=1.2, hatch="////", alpha=0.92, zorder=3,
+            )
+
+        # Subtle vertical average rule across all unanalyzed CVEs
+        all_pct = p["all_metrics"][key]["pct"]
+        ax.axvline(all_pct, color="#E0E0E0", linestyle="--", linewidth=1.4, alpha=0.65, zorder=4)
+
+        for i, r in enumerate(rows):
+            m = r["metrics"][key]
+            txt = ax.text(
+                min(tot_vals[i], 100.0) + 2.5, y[i], m["label"],
+                ha="left", va="center", fontsize=12.5, fontweight="bold",
+                color="#747D8C" if m["count"] == 0 else "#E8E8E8",
+                zorder=6,
+            )
+            txt.set_path_effects([path_effects.withStroke(linewidth=4.0, foreground="#1E1E1E")])
+
+        ax.set_xlim(0, 126)
+        ax.set_xticks([0, 50, 100])
+        ax.set_xticklabels(["0%", "50%", "100%"], fontsize=13.5, fontweight="bold", color="#CCCCCC")
+        ax.tick_params(axis="x", colors="#CCCCCC", pad=6)
+        ax.tick_params(axis="y", left=False, labelleft=False)
+        ax.grid(True, axis="x", color="#444444", linestyle="--", alpha=0.6, linewidth=0.9)
+        ax.set_axisbelow(True)
+        for spine in ("top", "right", "left"):
+            ax.spines[spine].set_visible(False)
+        ax.spines["bottom"].set_color("#555555")
+
+        ax.set_title(
+            f"{label} ({all_pct:.1f}% overall)",
+            fontsize=16, fontweight="bold", color=cna_color, pad=12,
+        )
+
+    fig.suptitle(
+        f"NVD-Unanalyzed CVE Enrichment: Top {TOP_N} CNAs + Others ({p['start_str']} – {p['end_str']})",
+        fontsize=22, fontweight="bold", color="#FFFFFF", y=0.96,
+    )
+    fig.text(
+        0.61, 0.112,
+        f"Share of NVD-Unanalyzed CVEs with CNA or ADP Data ({p['all_total']:,} CVEs; {p['all_three_pct']:.1f}% carry all three)",
+        ha="center", va="center", fontsize=15, fontweight="bold", color="#FFFFFF",
+    )
+
+    legend_handles = [
+        matplotlib.patches.Patch(facecolor="#9EA8B3", edgecolor="#1E1E1E", label="Provided by CNA"),
+        matplotlib.patches.Patch(facecolor="#CBD2D9", edgecolor="#1E1E1E", hatch="////", label="Added by ADP (no CNA value)"),
+        matplotlib.lines.Line2D([0], [0], color="#E0E0E0", linestyle="--", linewidth=1.6, alpha=0.8, label="Overall average (all unanalyzed CVEs)"),
+    ]
+    fig.legend(
+        handles=legend_handles, loc="lower center", bbox_to_anchor=(0.08, 0.045, 0.90, 0.05),
+        mode="expand", ncol=3, facecolor="#262626", edgecolor="#444444", fontsize=14.5,
+        handletextpad=0.6, borderpad=0.5, framealpha=0.95,
+    )
+    plt.figtext(
+        0.5, 0.008, f"{_stamp()} | Data Source: Vulners CVE Archive",
+        ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
+    )
+    _add_logo(fig)
+    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
+    plt.close()
+    saved_files_log.append(f"Per-CNA unanalyzed enrichment chart saved to {os.path.abspath(output_filename)}")
 
 
 def _prep_active_cnas(stats, anchor_date, anchor_month_complete=False):
@@ -9421,13 +9750,19 @@ def _run_monthly(results, report_buf):
     slide_inputs["status_yearly"] = dict(status_yearly=status_yearly, anchor_date=anchor_date)
     slide_inputs["status_weekly"] = dict(status_weekly=status_weekly, anchor_date=anchor_date)
     status_cna = results.get("status_cna", {})
+    unanalyzed_enrichment_cna = results.get("unanalyzed_enrichment_cna", {})
     slide_inputs["status_by_cna"] = dict(status_cna=status_cna, anchor_date=anchor_date)
+    slide_inputs["unanalyzed_enrichment_by_cna"] = dict(
+        unanalyzed_enrichment_cna=unanalyzed_enrichment_cna, anchor_date=anchor_date,
+    )
     _queue_web("plot_status_yearly_bar", status_yearly, anchor_date)
     _queue_web("plot_status_stacked_charts", status_weekly, anchor_date)
     _queue_web("plot_status_by_cna", status_cna, anchor_date)
+    _queue_web("plot_unanalyzed_enrichment_by_cna", unanalyzed_enrichment_cna, anchor_date)
     if _WRITE_CSV:
         _write_status_csvs(status_yearly, status_weekly)
         _write_status_by_cna_csv(status_cna)
+        _write_unanalyzed_enrichment_by_cna_csv(unanalyzed_enrichment_cna)
 
     # Hidden volume: reserved/candidate CVEs (last chart on the dashboard).
     slide_inputs["candidate_track"] = dict(

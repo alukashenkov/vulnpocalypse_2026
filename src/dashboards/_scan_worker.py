@@ -25,6 +25,8 @@ _ANDROID_BULLETIN_URL = re.compile(r"source\.android\.com/(?:docs/)?security/bul
 _EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 _TRACKED_YEARS = frozenset(("2022", "2023", "2024", "2025", "2026"))
+_UNANALYZED_STATUSES = frozenset(("Undergoing Analysis", "Awaiting Analysis", "Received", "Deferred"))
+_CVSS_METRIC_KEYS = ("cvss4", "cvss31", "cvss3", "cvss2")
 
 
 def loads_bytes(raw):
@@ -129,6 +131,7 @@ def make_empty_acc():
         "status_yearly": {},
         "status_weekly": {},
         "status_cna": {},
+        "unanalyzed_enrichment_cna": {},
         "chrome_cves": [],
         "android_cves": [],
         "fanout_records": {},
@@ -165,6 +168,82 @@ def _bump_nested_3(d, k1, k2, k3):
         sub2 = collections.Counter()
         sub1[k2] = sub2
     sub2[k3] += 1
+
+
+def _has_cpe_nodes(confs):
+    if not isinstance(confs, list) or not confs:
+        return False
+    return any(isinstance(c, dict) and bool(c.get("nodes")) for c in confs)
+
+
+def _record_unanalyzed_enrichment(item, acc, cna_name):
+    """Tally CNA/ADP-provided CVSS, CWE and CPE presence for one unanalyzed CVE."""
+    bucket = acc["unanalyzed_enrichment_cna"]
+    sub = bucket.get(cna_name)
+    if sub is None:
+        sub = collections.Counter()
+        bucket[cna_name] = sub
+    sub["total"] += 1
+
+    metrics = item.get("metrics")
+    mc = metrics.get("cna") if isinstance(metrics, dict) else None
+    ma = metrics.get("adp") if isinstance(metrics, dict) else None
+
+    cvss_cna = isinstance(mc, dict) and any(bool(mc.get(k)) for k in _CVSS_METRIC_KEYS)
+    cvss_adp = isinstance(ma, dict) and any(bool(ma.get(k)) for k in _CVSS_METRIC_KEYS)
+    cwe_cna = isinstance(mc, dict) and any(
+        isinstance(x, dict) and bool(x.get("cweId")) for x in (mc.get("cwe") or ())
+    )
+    cwe_adp = isinstance(ma, dict) and any(
+        isinstance(x, dict) and bool(x.get("cweId")) for x in (ma.get("cwe") or ())
+    )
+
+    cc = item.get("cpeConfigurations")
+    cpe_cna = bool(item.get("cnaCpeApplicability"))
+    if not cpe_cna:
+        affected = item.get("cnaAffected")
+        if isinstance(affected, list) and affected:
+            cpe_cna = any(
+                isinstance(e, dict) and any(str(x).strip() for x in (e.get("cpes") or ()))
+                for e in affected
+            )
+    if not cpe_cna and isinstance(cc, dict):
+        cpe_cna = _has_cpe_nodes(cc.get("cnaCpeConfiguration"))
+    cpe_adp = isinstance(cc, dict) and _has_cpe_nodes(cc.get("vulnrichmentCpeConfiguration"))
+
+    has_cvss = cvss_cna or cvss_adp
+    has_cwe = cwe_cna or cwe_adp
+    has_cpe = cpe_cna or cpe_adp
+
+    if cvss_cna:
+        sub["cvss_cna"] += 1
+    if cvss_adp:
+        sub["cvss_adp"] += 1
+        if not cvss_cna:
+            sub["cvss_adp_only"] += 1
+    if has_cvss:
+        sub["cvss"] += 1
+
+    if cwe_cna:
+        sub["cwe_cna"] += 1
+    if cwe_adp:
+        sub["cwe_adp"] += 1
+        if not cwe_cna:
+            sub["cwe_adp_only"] += 1
+    if has_cwe:
+        sub["cwe"] += 1
+
+    if cpe_cna:
+        sub["cpe_cna"] += 1
+    if cpe_adp:
+        sub["cpe_adp"] += 1
+        if not cpe_cna:
+            sub["cpe_adp_only"] += 1
+    if has_cpe:
+        sub["cpe"] += 1
+
+    if has_cvss and has_cwe and has_cpe:
+        sub["all_three"] += 1
 
 
 def process_item(item, acc, cfg, week_cache, resolve_fn=None, raw_line=None):
@@ -267,8 +346,10 @@ def process_item(item, acc, cfg, week_cache, resolve_fn=None, raw_line=None):
             status_key = vuln_status or "Reserved"
             _bump_nested_2(acc["status_yearly"], pub_year_str, status_key)
             _bump_nested_2(acc["status_weekly"], week_iso, status_key)
-            if pub_day_str >= cfg["status_cna_start"]:
+            if cfg["status_cna_start"] <= pub_day_str <= cfg["status_cna_end"]:
                 _bump_nested_2(acc["status_cna"], cna_name, status_key)
+                if status_key in _UNANALYZED_STATUSES and not is_candidate and not is_rejected:
+                    _record_unanalyzed_enrichment(item, acc, cna_name)
 
     if is_candidate:
         if has_pub and pub_year_str == anchor_year and pub_lte_anchor:
