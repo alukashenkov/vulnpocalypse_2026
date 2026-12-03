@@ -3654,6 +3654,33 @@ def _spread_label_ys(targets, min_gap, lo, hi):
         ys[i] = min(ys[i], ys[i - 1] - min_gap)
     return ys
 
+
+def _spread_label_ys_centered(targets, min_gap, lo, hi):
+    """Nudge labels apart symmetrically around each crowded cluster's center.
+
+    Unlike ``_spread_label_ys`` (which settles from a fixed ceiling, suited to
+    top-aligned stacks), this projects ``targets`` onto ``y[i] - y[i+1] >= min_gap``
+    in least squares via pool-adjacent-violators so a vertically centered column
+    expands equally upward and downward, then clamps into ``[lo, hi]``.
+    """
+    if not targets:
+        return []
+    blocks = []  # [sum_of_z, count] for z[i] = targets[i] + i * min_gap
+    for i, t in enumerate(targets):
+        blocks.append([t + i * min_gap, 1])
+        while len(blocks) >= 2 and blocks[-2][0] / blocks[-2][1] < blocks[-1][0] / blocks[-1][1]:
+            s2, c2 = blocks.pop()
+            blocks[-1][0] += s2
+            blocks[-1][1] += c2
+    ys = []
+    idx = 0
+    for s_val, count in blocks:
+        mean = s_val / count
+        for _ in range(count):
+            ys.append(mean - idx * min_gap)
+            idx += 1
+    return _spread_label_ys(ys, min_gap, lo, hi)
+
 # ── Watermark logo ───────────────────────────────────────────────────────────
 # Square, transparent-background Vulners logo, overlaid bottom-left on every
 # chart. Drop the file at src/assets/vulners_logo.png; if it is missing the
@@ -6254,31 +6281,56 @@ def plot_incomplete_month_sankey(
                     path_effects.Normal()
                 ])
 
-            # Label the CNA name once, in the left margin at the first column.
-            # Each name carries a swatch of its lane colour on its right, the
-            # way the monthly-flow chart's names do: a lane thin enough to be a
-            # hairline at the node shows no colour of its own otherwise.
-            if s == 0:
-                if has_swatch[item]:
-                    ax.plot(
-                        [x_pos - 0.075], [y_center], marker="s", markersize=10,
-                        linestyle="none",
-                        markerfacecolor=colors.get(item, SANKEY_OTHERS_COLOR),
-                        markeredgecolor="none", clip_on=False, zorder=4,
-                    )
-                ax.text(
-                    x_pos - 0.105,
-                    y_center,
-                    item,
-                    ha="right",
-                    va="center",
-                    color="#FFFFFF",
-                    fontsize=18,
-                    fontweight="bold"
-                )
-
         ax.text(s, 1040, stage_labels[s], ha="center", va="bottom", color="#FFFFFF", fontsize=22.5, fontweight="bold")
         ax.text(s, 1012, f"({display_totals[s]:,})", ha="center", va="bottom", color="#A4B0BE", fontsize=18, fontweight="normal")
+
+    # Label each CNA once, in the left margin beside the first column. When the
+    # first column has many zero-count or thin lanes, their centers pack tighter
+    # than the text height; spread them symmetrically within the chart's vertical
+    # bounds and connect each name back to its lane with a bent leader.
+    first_pos = stage_positions[0]
+    first_data = stages[0]["data"]
+    name_centers = [sum(first_pos[item]) / 2.0 for item in all_items]
+    label_lo, label_hi = -45.0, 995.0
+    max_gap = (label_hi - label_lo) / max(1, len(all_items) - 1)
+    name_min_gap = min(26.0, max_gap)
+    name_fontsize = min(18.0, name_min_gap / 1.44)
+    name_ys = _spread_label_ys_centered(name_centers, name_min_gap, label_lo, label_hi)
+    needs_gutter = any(abs(ly - cy) > 3.0 for ly, cy in zip(name_ys, name_centers))
+    swatch_x = -0.235 if needs_gutter else -0.075
+    text_x = -0.265 if needs_gutter else -0.105
+    elbow_x = -0.175
+    for item, center, label_y in zip(all_items, name_centers, name_ys):
+        if item == "Others":
+            val = sum(v for k, v in first_data.items() if k not in sorted_top_names)
+        else:
+            val = first_data.get(item, 0)
+        if needs_gutter:
+            lead_x = swatch_x + 0.025 if has_swatch[item] else text_x + 0.022
+            target_x = -0.052 if val > 0 else -0.012
+            ax.plot(
+                [lead_x, elbow_x, target_x],
+                [label_y, label_y, center],
+                color="#FFFFFF", alpha=0.30, linewidth=0.9,
+                solid_joinstyle="round", zorder=3.5,
+            )
+        if has_swatch[item]:
+            ax.plot(
+                [swatch_x], [label_y], marker="s", markersize=10,
+                linestyle="none",
+                markerfacecolor=colors.get(item, SANKEY_OTHERS_COLOR),
+                markeredgecolor="none", clip_on=False, zorder=4,
+            )
+        ax.text(
+            text_x,
+            label_y,
+            item,
+            ha="right",
+            va="center",
+            color="#FFFFFF",
+            fontsize=name_fontsize,
+            fontweight="bold",
+        )
 
     # Title & Subtitle
     title_x = (len(stages) - 1) / 2.0

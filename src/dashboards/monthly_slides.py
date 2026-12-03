@@ -1517,7 +1517,10 @@ def _chrome_releases(chrome_cves, anchor_date):
     a release pinned by those alone is missing from the slide — while every
     other chart already counts its CVEs — until the archive catches up. One
     post can carry two advisories (a desktop and a mobile bulletin for the same
-    build); a record with no post is pinned by its advisory instead — joining a
+    build), and a CVE backported to Extended Stable can link to both the
+    Extended Stable and desktop Stable posts — desktop Stable is preferred and
+    secondary-channel posts sharing an advisory or version join that release.
+    A record with no post is pinned by its advisory instead — joining a
     release of the same Chrome version within ``CHROME_ATTACH_DAYS`` when one
     exists — and one with neither joins the release of its own Chrome version
     published within ``CHROME_ATTACH_DAYS`` of it. Whatever matches none of the
@@ -1566,10 +1569,33 @@ def _chrome_releases(chrome_cves, anchor_date):
                     best = (gap, rel)
         return best[1] if best else None
 
+    # A CVE backported to Extended Stable (or another channel) can link to two
+    # release posts in alphabetical order, putting extended-stable before
+    # stable-channel. Prefer the desktop Stable post (then the most-referenced
+    # post) and seed desktop Stable releases first so a secondary-channel post
+    # sharing an advisory or version with a Stable build stays on one bar.
+    post_freq = collections.Counter(p for r in rows for p in (r.get("posts") or ()))
+
+    def _primary_post(posts):
+        return max(posts, key=lambda p: ("/stable-channel-update-for-desktop" in p,
+                                         "/stable-channel-" in p, post_freq[p], p))
+
+    secondary_post_rows = []
     for r in rows:
         posts = r.get("posts") or ()
-        if posts:
-            _link(releases.setdefault(posts[0], _new(posts[0])), r)
+        if not posts:
+            continue
+        key = _primary_post(posts)
+        if "/stable-channel-update-for-desktop" in key:
+            _link(releases.setdefault(key, _new(key)), r)
+        else:
+            secondary_post_rows.append((key, r))
+
+    for key, r in secondary_post_rows:
+        rel = next((by_adv[gid] for gid in r["advisories"] if gid in by_adv), None) or _nearest_by_version(r)
+        if rel is None:
+            rel = releases.setdefault(key, _new(key))
+        _link(rel, r)
 
     # No post: the advisory pins the release — the same one if another record
     # already tied that advisory to a post, or a post's release of the same
@@ -1714,8 +1740,10 @@ def slide_fanin_chrome(chrome_cves, anchor_date, output_filename=SLIDE_FILES["fa
     month_start = 0
     for i in range(1, n + 1):
         if i == n or releases[i]["date"].month != releases[month_start]["date"].month:
-            ax.text((month_start + i - 1) / 2.0, month_y, releases[month_start]["date"].strftime("%B"),
-                    transform=ax.get_xaxis_transform(), ha="center", va="top",
+            fmt = "%b" if i - month_start <= 2 else "%B"
+            mx, ha = (month_start - 0.3, "left") if i == n and i - month_start == 1 else ((month_start + i - 1) / 2.0, "center")
+            ax.text(mx, month_y, releases[month_start]["date"].strftime(fmt),
+                    transform=ax.get_xaxis_transform(), ha=ha, va="top",
                     fontsize=F_SMALL, fontweight="bold", color=INK2)
             if i < n:
                 ax.axvline(i - 0.5, color=GRID, linewidth=0.8, alpha=0.8, zorder=1)
@@ -1866,8 +1894,10 @@ def slide_fanin_chrome_estate(chrome_cves, anchor_date, output_filename=SLIDE_FI
     month_start = 0
     for i in range(1, n + 1):
         if i == n or rows[i]["date"].month != rows[month_start]["date"].month:
-            ax.text((month_start + i - 1) / 2.0, month_y, rows[month_start]["date"].strftime("%B"),
-                    transform=ax.get_xaxis_transform(), ha="center", va="top",
+            fmt = "%b" if i - month_start <= 2 else "%B"
+            mx, ha = (month_start - 0.3, "left") if i == n and i - month_start == 1 else ((month_start + i - 1) / 2.0, "center")
+            ax.text(mx, month_y, rows[month_start]["date"].strftime(fmt),
+                    transform=ax.get_xaxis_transform(), ha=ha, va="top",
                     fontsize=F_SMALL, fontweight="bold", color=INK2)
             if i < n:
                 ax.axvline(i - 0.5, color=GRID, linewidth=0.8, alpha=0.8, zorder=1)
@@ -2140,8 +2170,10 @@ def slide_cwe_chrome(chrome_cves, anchor_date, output_filename=SLIDE_FILES["cwe_
     month_start = 0
     for i in range(1, n + 1):
         if i == n or releases[i]["date"].month != releases[month_start]["date"].month:
-            ax.text((month_start + i - 1) / 2.0, month_y, releases[month_start]["date"].strftime("%B"),
-                    transform=ax.get_xaxis_transform(), ha="center", va="top",
+            fmt = "%b" if i - month_start <= 2 else "%B"
+            mx, ha = (month_start - 0.3, "left") if i == n and i - month_start == 1 else ((month_start + i - 1) / 2.0, "center")
+            ax.text(mx, month_y, releases[month_start]["date"].strftime(fmt),
+                    transform=ax.get_xaxis_transform(), ha=ha, va="top",
                     fontsize=F_SMALL, fontweight="bold", color=INK2)
             if i < n:
                 for a in (ax, axc):
