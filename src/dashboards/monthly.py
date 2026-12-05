@@ -413,7 +413,7 @@ CHART_CAPTIONS = {
         "raw count, so the spikes are the weeks that hurt. The bottom chart "
         "squeezes every week to the same height, so what is left is the mix: how "
         "much of each week's output got analysed, how much was deferred, and how "
-        "much is still sitting in the queue. When the warm band at the top grows, "
+        "much is still sitting in the queue. When the warm band grows, "
         "the backlog is growing faster than the analysts."
     ),
     "cve_monthly_stats_comparison_nvd_status_by_cna.png": (
@@ -3450,7 +3450,7 @@ STATUS_START_YEAR = 2022            # the yearly bars start here
 STATUS_WEEKLY_START = "2024-01-01"  # the weekly chart starts on the first Monday on/after
 # Bottom-to-top stack order of the yearly bars and of the weekly areas.
 STATUS_BAR_ORDER = ["Analyzed", "Modified", "Undergoing Analysis", "Awaiting Analysis", "Received", "Deferred"]
-STATUS_STACK_ORDER = ["Deferred", "Analyzed", "Modified", "Undergoing Analysis", "Awaiting Analysis", "Received"]
+STATUS_STACK_ORDER = list(STATUS_BAR_ORDER)
 STATUS_COLORS = {
     "Analyzed": "#1E90FF",            # Dodger Blue
     "Modified": "#70A1FF",            # Sky Blue
