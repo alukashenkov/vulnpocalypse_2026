@@ -320,7 +320,12 @@ jobs:
       # Deterministic set/dict ordering so table row ties render the same daily.
       PYTHONHASHSEED: "0"
     steps:
+      # Check out the current branch tip, not github.sha: a chained waiter is
+      # dispatched ~24h before build-and-deploy runs, so github.sha is
+      # yesterday's commit and would revert anything pushed during the wait.
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
 
       # The decompressed archive is ~5.4 GB (~11 GB peak during delta merge).
       # Only reclaim space when under 20 GB free, targeting just the few
