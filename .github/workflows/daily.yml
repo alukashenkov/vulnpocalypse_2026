@@ -364,6 +364,7 @@ jobs:
           DATA_DIR: ${{ runner.temp }}/data
           SITE_DIR: ${{ runner.temp }}/site
           VULNERS_API_KEY: ${{ secrets.VULNERS_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [[ "$(date -u +%Y-%m-%d)" > "2026-12-31" ]]; then
             export CVE_CUT_OFF_DATE="2026-12-31"
