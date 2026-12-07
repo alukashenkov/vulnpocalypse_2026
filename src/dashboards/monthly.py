@@ -330,9 +330,11 @@ CHART_CAPTIONS = {
         "bar says how many did. The green slice is the ones turning up for the "
         "first time this year, and the red line is the running tally of "
         "distinct publishers since January 1st, which climbs by exactly that "
-        "slice every month. The grey line above everything is the whole "
-        "roster as it grew through the year \u2014 every CNA listed on cve.org at "
-        "each month's end, turning dashed for the incomplete month's current count \u2014 so "
+        "slice every month. The grey ladder of floating bars above everything "
+        "is the whole roster as it grew through the year \u2014 each bar spans "
+        "from the CNAs listed on cve.org on the 1st of the month to the last "
+        "day, with the next month starting where the previous one ended "
+        "(dashed for the incomplete month's current count) \u2014 so "
         "the gap between it and the red line is the publishers that have been "
         "silent all year. Two things to read. The "
         "bars barely move while the CVE counts keep climbing, so the extra "
@@ -2892,6 +2894,14 @@ def cna_roster(data_dir=None):
     return roster
 
 
+def _prev_year_month(year, month):
+    """Return ``YYYY-MM`` for the calendar month immediately preceding ``year``/``month``."""
+    y, mo = int(year), int(month)
+    if mo == 1:
+        return f"{y - 1:04d}-12"
+    return f"{y:04d}-{mo - 1:02d}"
+
+
 def _month_end_date(year, month):
     """ISO date string ``YYYY-MM-DD`` for the last calendar day of ``year``/``month``."""
     y, mo = int(year), int(month)
@@ -3040,21 +3050,24 @@ def _fetch_cna_list_at_sha(sha):
     return len(assigning), len(data)
 
 
-def cna_roster_history(year, closed_months, data_dir=None):
-    """End-of-month listed CNA counts for completed months of ``year``.
+def cna_roster_history_ym(year_months, data_dir=None):
+    """End-of-month listed CNA counts for a set of ``YYYY-MM`` completed months.
 
     ``CNAsList.json`` itself carries no onboarding dates, only the live roster,
     so month-end counts come from the git commit history of that exact file in
     ``CVEProject/cve-website`` (last commit at or before ``YYYY-MM-<last_day>T23:59:59Z``).
     Closed months are immutable and cached on disk in
     ``$DATA_DIR/cve_org_cna_roster_history.json`` so each closed month is fetched
-    at most once. Returns ``{month_str: total_int}`` for every resolved month
+    at most once. Returns ``{ym_str: total_int}`` for every resolved month
     (empty dict if offline and uncached — callers then fall back to the flat
     current roster ceiling).
     """
-    year_str = str(year)
-    months_norm = sorted({f"{int(m):02d}" for m in (closed_months or ())})
-    if not months_norm:
+    yms_norm = sorted({
+        f"{int(ym[:4]):04d}-{int(ym[5:7]):02d}"
+        for ym in (year_months or ())
+        if isinstance(ym, str) and len(ym) >= 7
+    })
+    if not yms_norm:
         return {}
 
     data_dir = os.path.abspath(data_dir or os.getenv("DATA_DIR") or os.getcwd())
@@ -3077,25 +3090,26 @@ def cna_roster_history(year, closed_months, data_dir=None):
                 print(f"Could not read CNA roster history cache {cache_path}: {e}")
 
         missing = [
-            m for m in months_norm
-            if not isinstance((cached_months.get(f"{year_str}-{m}") or {}).get("total"), int)
+            ym for ym in yms_norm
+            if not isinstance((cached_months.get(ym) or {}).get("total"), int)
         ]
-        attempt_key = (cache_path, year_str, tuple(missing))
+        attempt_key = (cache_path, tuple(missing))
         if missing and attempt_key not in _cna_history_attempted:
             _cna_history_attempted.add(attempt_key)
             cutoffs = {
-                m: f"{_month_end_date(year_str, m)}T23:59:59Z"
-                for m in missing
+                ym: f"{_month_end_date(ym[:4], ym[5:7])}T23:59:59Z"
+                for ym in missing
             }
+            earliest_year = min(ym[:4] for ym in missing)
             earliest_cutoff = min(cutoffs.values())
             latest_cutoff = max(cutoffs.values())
             print(
-                f"Fetching end-of-month cve.org CNA counts from git history for "
-                f"{year_str}: {', '.join(missing)}"
+                f"Fetching end-of-month cve.org CNA counts from git history for: "
+                f"{', '.join(missing)}"
             )
-            selected = {}  # month -> (commit_date, sha)
+            selected = {}  # ym -> (commit_date, sha)
             try:
-                selected = _select_cna_list_commits_via_git(year_str, cutoffs)
+                selected = _select_cna_list_commits_via_git(earliest_year, cutoffs)
             except Exception as git_err:  # noqa: BLE001 - fall back to GitHub REST API
                 print(
                     f"Git history lookup failed ({git_err}); "
@@ -3109,12 +3123,12 @@ def cna_roster_history(year, closed_months, data_dir=None):
                     print(f"Failed to fetch cve.org CNA list commit history: {api_err}")
                     commits = []
 
-                for m in missing:
-                    c_iso = cutoffs[m]
+                for ym in missing:
+                    c_iso = cutoffs[ym]
                     eligible = [c for c in commits if c[1] <= c_iso]
                     if eligible:
                         _, c_date, sha = max(eligible, key=lambda item: (item[1], -item[0]))
-                        selected[m] = (c_date, sha)
+                        selected[ym] = (c_date, sha)
 
             unique_shas = sorted({sha for _, sha in selected.values()})
             sha_counts = {}
@@ -3142,16 +3156,16 @@ def cna_roster_history(year, closed_months, data_dir=None):
                                 print(f"Failed to fetch CNA list at {sha[:10]}: {e}")
 
             updated = False
-            for m, (c_date, sha) in selected.items():
+            for ym, (c_date, sha) in selected.items():
                 if sha not in sha_counts:
                     continue
                 total, partners = sha_counts[sha]
-                cached_months[f"{year_str}-{m}"] = {
+                cached_months[ym] = {
                     "total": total,
                     "partners": partners,
                     "sha": sha,
                     "commit_date": c_date,
-                    "as_of": _month_end_date(year_str, m),
+                    "as_of": _month_end_date(ym[:4], ym[5:7]),
                 }
                 updated = True
 
@@ -3171,10 +3185,21 @@ def cna_roster_history(year, closed_months, data_dir=None):
                     print(f"Could not write CNA roster history cache {cache_path}: {e}")
 
         return {
-            m: cached_months[f"{year_str}-{m}"]["total"]
-            for m in months_norm
-            if isinstance((cached_months.get(f"{year_str}-{m}") or {}).get("total"), int)
+            ym: cached_months[ym]["total"]
+            for ym in yms_norm
+            if isinstance((cached_months.get(ym) or {}).get("total"), int)
         }
+
+
+def cna_roster_history(year, closed_months, data_dir=None):
+    """End-of-month listed CNA counts for completed months of ``year``.
+
+    Thin wrapper around :func:`cna_roster_history_ym` returning ``{month_str: total_int}``.
+    """
+    year_str = str(year)
+    yms = [f"{year_str}-{int(m):02d}" for m in (closed_months or ())]
+    res = cna_roster_history_ym(yms, data_dir=data_dir)
+    return {ym[5:7]: val for ym, val in res.items()}
 
 
 def _warm_active_cna_roster_history(stats, anchor_date, anchor_month_complete=False):
@@ -3183,14 +3208,17 @@ def _warm_active_cna_roster_history(stats, anchor_date, anchor_month_complete=Fa
         return
     year = anchor_date[:4]
     anchor_month = anchor_date[5:7]
+    months = [m for m in sorted(stats) if m <= anchor_month and stats[m].get(year)]
+    if not months:
+        return
     closed = [
-        m for m in sorted(stats)
-        if m <= anchor_month
-        and stats[m].get(year)
-        and not (m == anchor_month and not anchor_month_complete)
+        f"{year}-{m}" for m in months
+        if not (m == anchor_month and not anchor_month_complete)
     ]
-    if closed:
-        cna_roster_history(year, closed)
+    # Also fetch the month preceding the first plotted month so every month's
+    # ladder bar has both its 1st-of-month opening count and month-end count.
+    yms = [_prev_year_month(year, months[0])] + closed
+    cna_roster_history_ym(yms)
 
 
 # A record Vulners has not finished processing can carry the assigner's raw
@@ -8841,29 +8869,58 @@ def _prep_active_cnas(stats, anchor_date, anchor_month_complete=False):
     # here; a run inside January has nothing but the part month to quote.
     whole = [r for r in rows if not r["partial"]] or rows
     # The denominator: every CNA the CVE Program lists, tracked month by month
-    # across the anchor year — end-of-month count from cve-website git history
-    # for each completed month (see ``cna_roster_history``) and the current
-    # ``cna_roster()`` count for the incomplete anchor month. When git history
-    # is unavailable, callers fall back to a flat line at ``roster_total``;
-    # when the list itself could not be read, the roster line is left off.
+    # across the anchor year as a ladder — each month's opening count on the
+    # 1st (equal to the prior month's closing count, from cve-website git
+    # history via ``cna_roster_history_ym``) to its closing count on the last
+    # day (or the current ``cna_roster()`` count for the incomplete anchor
+    # month). When git history is unavailable, callers fall back to a flat line
+    # at ``roster_total``; when the list itself could not be read, the roster
+    # series is left off.
     roster = cna_roster()
-    closed_months = [r["month"] for r in rows if not r["partial"]]
-    history = cna_roster_history(year, closed_months)
-    for r in rows:
+    prior_ym = _prev_year_month(year, rows[0]["month"])
+    closed_yms = [f"{year}-{r['month']}" for r in rows if not r["partial"]]
+    needed_yms = [prior_ym] + closed_yms
+    for prev_r, cur_r in zip(rows, rows[1:]):
+        if int(cur_r["month"]) != int(prev_r["month"]) + 1:
+            needed_yms.append(_prev_year_month(year, cur_r["month"]))
+    history_ym = cna_roster_history_ym(needed_yms)
+    for i, r in enumerate(rows):
         if r["partial"]:
             r["listed"] = roster["total"] if roster else None
         else:
-            r["listed"] = history.get(r["month"])
+            r["listed"] = history_ym.get(f"{year}-{r['month']}")
+        if i == 0:
+            r["listed_start"] = history_ym.get(prior_ym)
+        elif int(r["month"]) == int(rows[i - 1]["month"]) + 1:
+            r["listed_start"] = rows[i - 1]["listed"]
+        else:
+            r["listed_start"] = history_ym.get(_prev_year_month(year, r["month"]))
+        r["listed_delta"] = (
+            r["listed"] - r["listed_start"]
+            if r["listed"] is not None and r["listed_start"] is not None
+            else None
+        )
 
     listed_rows = [r for r in rows if r["listed"] is not None]
-    roster_progression = bool(history) and len(listed_rows) >= 2
+    ladder_rows = [r for r in rows if r["listed"] is not None and r["listed_start"] is not None]
+    roster_progression = bool(history_ym) and (bool(ladder_rows) or len(listed_rows) >= 2)
     roster_total = (
         rows[-1]["listed"]
         if rows[-1]["listed"] is not None
         else (roster["total"] if roster else None)
     )
-    roster_start_row = listed_rows[0] if roster_progression else None
-    roster_start = roster_start_row["listed"] if roster_start_row else None
+    roster_start_row = (
+        ladder_rows[0] if ladder_rows
+        else (listed_rows[0] if roster_progression else None)
+    )
+    roster_start_is_first = bool(
+        roster_start_row and roster_start_row["listed_start"] is not None
+    )
+    roster_start = (
+        roster_start_row["listed_start"]
+        if roster_start_is_first
+        else (roster_start_row["listed"] if roster_start_row else None)
+    )
     roster_delta = (
         (roster_total - roster_start)
         if roster_progression and roster_total is not None and roster_start is not None
@@ -8881,6 +8938,7 @@ def _prep_active_cnas(stats, anchor_date, anchor_month_complete=False):
         "roster_progression": roster_progression,
         "roster_start": roster_start,
         "roster_start_label": roster_start_row["label"] if roster_start_row else None,
+        "roster_start_is_first": roster_start_is_first,
         "roster_delta": roster_delta,
     }
 
@@ -8894,7 +8952,8 @@ def _write_active_cnas_csv(stats, anchor_date, anchor_month_complete=False,
     with open(output_filename, "w", newline="") as f:
         writer = csv.DictWriter(
             f, fieldnames=["month", "active_cnas", "new_this_year", "returning",
-                           "cumulative_cnas", "listed_cnas", "cves", "partial_month"],
+                           "cumulative_cnas", "listed_cnas_start", "listed_cnas",
+                           "cves", "partial_month"],
         )
         writer.writeheader()
         for r in p["rows"]:
@@ -8904,6 +8963,7 @@ def _write_active_cnas_csv(stats, anchor_date, anchor_month_complete=False,
                 "new_this_year": r["new"],
                 "returning": r["returning"],
                 "cumulative_cnas": r["cumulative"],
+                "listed_cnas_start": "" if r["listed_start"] is None else r["listed_start"],
                 "listed_cnas": "" if r["listed"] is None else r["listed"],
                 "cves": r["cves"],
                 "partial_month": "yes" if r["partial"] else "no",
@@ -8928,17 +8988,18 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
     fig, ax = plt.subplots(figsize=(max(13, len(rows) * 1.15 + 3.5), 13.5), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
+    bar_w = 0.62
     x = np.arange(len(rows))
     returning = np.array([r["returning"] for r in rows], dtype=float)
     new = np.array([r["new"] for r in rows], dtype=float)
     cumulative = np.array([r["cumulative"] for r in rows], dtype=float)
 
     bars_returning = ax.bar(
-        x, returning, 0.62, color=C_BLUE, edgecolor="#1E1E1E", linewidth=1.2, alpha=0.92,
+        x, returning, bar_w, color=C_BLUE, edgecolor="#1E1E1E", linewidth=1.2, alpha=0.92,
         label="Active, seen earlier this year",
     )
     bars_new = ax.bar(
-        x, new, 0.62, bottom=returning, color=C_GREEN, edgecolor="#1E1E1E", linewidth=1.2,
+        x, new, bar_w, bottom=returning, color=C_GREEN, edgecolor="#1E1E1E", linewidth=1.2,
         alpha=0.92, label="Active, first time this year",
     )
     # A part month is drawn the way the rest of this project draws one: present,
@@ -8956,7 +9017,7 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
     closed_cum_idx = [i for i, r in enumerate(rows) if not r["partial"]]
     partial_cum_idx = [i for i, r in enumerate(rows) if r["partial"]]
     if closed_cum_idx:
-        ax.plot(
+        (red_handle,) = ax.plot(
             x[closed_cum_idx], cumulative[closed_cum_idx], color=C_RED, linewidth=3.2,
             marker="o", markersize=9, markerfacecolor=C_RED, markeredgecolor="#1E1E1E",
             markeredgewidth=1.6, zorder=5,
@@ -8974,14 +9035,18 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
                 markeredgecolor=C_RED, markeredgewidth=2.2, zorder=6,
             )
     else:
-        ax.plot(
+        (red_handle,) = ax.plot(
             x, cumulative, color=C_RED, linestyle=(0, (5, 3)), linewidth=3.2,
             marker="o", markersize=9, markerfacecolor="#1E1E1E", markeredgecolor=C_RED,
             markeredgewidth=2.2, zorder=5,
             label="Distinct CNAs since Jan 1 (running total)",
         )
 
-    listed_vals = [r["listed"] for r in rows if r["listed"] is not None]
+    listed_vals = [
+        v for r in rows
+        for v in (r["listed"], r["listed_start"])
+        if v is not None
+    ]
     listed_peak = max(listed_vals, default=p["roster_total"] or 0)
     y_top = max(
         cumulative.max() * 1.16,
@@ -8989,79 +9054,119 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
     )
 
     year_complete = p["anchor_date"][5:10] == "12-31"
-    # Every CNA the CVE Program lists, as the ceiling the running total climbs
-    # towards; the gap is the CNAs that have published nothing this year.
+    roster_handle = None
+    # Every CNA the CVE Program lists, drawn as a grey ladder of floating bars:
+    # each month's bar rises from the 1st-of-month count (previous month-end) to
+    # the last-day count, with thin step connectors showing the next month starts
+    # where the previous one ended.
     if p["roster_progression"]:
         last = rows[-1]
         listed_idx = [i for i, r in enumerate(rows) if r["listed"] is not None]
-        lx = np.array([x[i] for i in listed_idx], dtype=float)
-        ly = np.array([rows[i]["listed"] for i in listed_idx], dtype=float)
         roster_legend = (
-            f"Listed CNAs on cve.org (month-end; current {p['roster_retrieved']} for {last['label']})"
+            f"Listed CNAs on cve.org (1st \u2192 month-end; current {p['roster_retrieved']} for {last['label']})"
             if last["partial"] and p["roster_retrieved"]
-            else "Listed CNAs on cve.org (month-end)"
+            else "Listed CNAs on cve.org (1st \u2192 month-end)"
         )
-        closed_listed_idx = [i for i in listed_idx if not rows[i]["partial"]]
-        partial_listed_idx = [i for i in listed_idx if rows[i]["partial"]]
-        if closed_listed_idx:
-            ax.plot(
-                x[closed_listed_idx], [rows[i]["listed"] for i in closed_listed_idx],
-                color="#A4B0BE", linestyle="-", linewidth=2.6,
-                marker="o", markersize=8.5, markerfacecolor="#A4B0BE",
-                markeredgecolor="#1E1E1E", markeredgewidth=1.5, zorder=5,
-                label=roster_legend,
-            )
-            if partial_listed_idx:
-                tail_idx = [closed_listed_idx[-1]] + partial_listed_idx
+        roster_handle = matplotlib.patches.Patch(
+            facecolor="#A4B0BE", edgecolor="#D5DDE5", alpha=0.82, linewidth=1.1,
+            label=roster_legend,
+        )
+        for i in listed_idx:
+            r = rows[i]
+            y1 = float(r["listed"])
+            y0 = float(r["listed_start"]) if r["listed_start"] is not None else y1
+            lo, hi = min(y0, y1), max(y0, y1)
+            h = hi - lo
+            if h > 0:
+                if r["partial"]:
+                    ax.bar(
+                        x[i], h, bar_w, bottom=lo,
+                        color="#A4B0BE", alpha=0.35, edgecolor="#A4B0BE",
+                        linewidth=1.3, linestyle=(0, (3, 2)), zorder=4,
+                    )
+                else:
+                    ax.bar(
+                        x[i], h, bar_w, bottom=lo,
+                        color="#A4B0BE", alpha=0.82, edgecolor="#D5DDE5",
+                        linewidth=1.1, zorder=4,
+                    )
+            else:
                 ax.plot(
-                    x[tail_idx], [rows[i]["listed"] for i in tail_idx],
-                    color="#A4B0BE", linestyle=(0, (5, 3)), linewidth=2.6, zorder=4,
+                    [x[i] - bar_w / 2, x[i] + bar_w / 2], [y1, y1],
+                    color="#A4B0BE", linewidth=2.4,
+                    linestyle=(0, (3, 2)) if r["partial"] else "-",
+                    zorder=4,
                 )
-                ax.plot(
-                    x[partial_listed_idx], [rows[i]["listed"] for i in partial_listed_idx],
-                    linestyle="none", marker="o", markersize=8.5,
-                    markerfacecolor="#1E1E1E", markeredgecolor="#A4B0BE", markeredgewidth=2.2,
-                    zorder=6,
-                )
-        else:
+        # Step connectors linking month-end of bar a to 1st-of-month of bar b.
+        for a, b in zip(listed_idx, listed_idx[1:]):
+            if b != a + 1:
+                continue
+            ya = float(rows[a]["listed"])
+            yb_start = rows[b]["listed_start"]
+            if yb_start is None:
+                continue
             ax.plot(
-                lx, ly, color="#A4B0BE", linestyle=(0, (5, 3)), linewidth=2.6,
-                marker="o", markersize=8.5, markerfacecolor="#1E1E1E",
-                markeredgecolor="#A4B0BE", markeredgewidth=2.2, zorder=5,
-                label=roster_legend,
+                [x[a] + bar_w / 2, x[b] - bar_w / 2], [ya, float(yb_start)],
+                color="#A4B0BE", linestyle=(0, (3, 2)), linewidth=1.4, alpha=0.75, zorder=3,
             )
         for i in listed_idx:
             r = rows[i]
-            near_red = (r["listed"] - r["cumulative"]) < 0.06 * y_top
+            y1 = float(r["listed"])
+            has_start = r["listed_start"] is not None
+            y0 = float(r["listed_start"]) if has_start else y1
+            lo, hi = min(y0, y1), max(y0, y1)
+            h = hi - lo
+            near_red_top = (hi - r["cumulative"]) < 0.06 * y_top
+            top_val = int(y1) if y1 >= y0 else int(y0)
+            top_color = "#D5DDE5" if y1 >= y0 else "#8C99A8"
+            top_size = 13.5 if y1 >= y0 else 11.5
             ax.annotate(
-                f"{r['listed']:,}", xy=(x[i], r["listed"]),
-                xytext=(0, 26 if near_red else 12),
+                f"{top_val:,}", xy=(x[i], hi),
+                xytext=(0, 26 if near_red_top else 7),
                 textcoords="offset points", ha="center", va="bottom",
-                fontsize=14, fontweight="bold", color="#A4B0BE", zorder=6,
+                fontsize=top_size, fontweight="bold", color=top_color, zorder=6,
             )
+            if has_start and h > 0 and (lo - r["cumulative"]) >= 0.085 * y_top:
+                bot_val = int(y0) if y1 >= y0 else int(y1)
+                bot_color = "#8C99A8" if y1 >= y0 else "#D5DDE5"
+                bot_size = 11.5 if y1 >= y0 else 13.5
+                ax.annotate(
+                    f"{bot_val:,}", xy=(x[i], lo),
+                    xytext=(0, -7),
+                    textcoords="offset points", ha="center", va="top",
+                    fontsize=bot_size, fontweight="bold", color=bot_color, zorder=6,
+                )
         if p["roster_total"]:
             published_in_year = (
                 f"published in {p['year']}" if year_complete
                 else f"have published in {p['year']}"
             )
+            since_phrase = (
+                f"since {p['roster_start_label']} 1"
+                if p.get("roster_start_is_first")
+                else f"since end of {p['roster_start_label']}"
+            )
             growth_note = (
-                f"{p['roster_start']:,} → {p['roster_total']:,} listed CNAs "
-                f"({p['roster_delta']:+,} since end of {p['roster_start_label']})"
+                f"{p['roster_start']:,} \u2192 {p['roster_total']:,} listed CNAs "
+                f"({p['roster_delta']:+,} {since_phrase})"
                 if p["roster_start"] is not None and p["roster_delta"] is not None
                 else f"{p['roster_total']:,} CNAs listed by cve.org"
             )
-            # Place the summary in the open gap between the rising listed line
-            # and the red cumulative line across the rightmost months so it
-            # never collides with the upward-sloping dashed line.
-            tail_start = max(0, len(lx) - 5)
-            gap_top = float(np.min(ly[tail_start:]))
-            tail_cum = [rows[i]["cumulative"] for i in listed_idx[tail_start:]]
-            gap_bot = float(max(tail_cum))
-            gap_y = 0.56 * gap_top + 0.44 * gap_bot
+            # Place the summary in the open gap between the grey ladder's bottom
+            # labels and the red cumulative line across the rightmost months.
+            tail_idx = listed_idx[max(0, len(listed_idx) - 5):]
+            tail_lows = [
+                min(r["listed"], r["listed_start"])
+                if r["listed_start"] is not None else r["listed"]
+                for r in (rows[j] for j in tail_idx)
+            ]
+            gap_top = float(min(tail_lows)) - 0.045 * y_top
+            gap_bot = float(max(rows[j]["cumulative"] for j in tail_idx)) + 0.065 * y_top
+            gap_y = 0.5 * (gap_top + gap_bot)
             ax.annotate(
                 f"{growth_note}\n"
                 f"{p['total_cnas']:,} of {p['roster_total']:,} ({p['roster_share']:.0f}%) {published_in_year}",
-                xy=(lx[-1], gap_y), xytext=(0, 0), textcoords="offset points",
+                xy=(x[listed_idx[-1]] + bar_w / 2, gap_y), xytext=(0, 0), textcoords="offset points",
                 ha="right", va="center", fontsize=13.5, fontweight="bold", color="#A4B0BE",
                 linespacing=1.4, zorder=6,
             )
@@ -9131,7 +9236,11 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
     for spine in ["left", "bottom"]:
         ax.spines[spine].set_color("#555555")
 
-    handles, legend_labels = ax.get_legend_handles_labels()
+    if roster_handle is not None:
+        handles = [red_handle, roster_handle, bars_returning, bars_new]
+        legend_labels = [h.get_label() for h in handles]
+    else:
+        handles, legend_labels = ax.get_legend_handles_labels()
     if len(handles) >= 4:
         fig.legend(
             handles, legend_labels, loc="lower center", bbox_to_anchor=(0.10, 0.030, 0.86, 0.068),
@@ -9685,11 +9794,11 @@ def generate(archive_path, out_dir):
     def _warm_cna_feeds():
         download_cna_list()
         ref = date.fromisoformat(CUT_OFF_DATE[:10]) if CUT_OFF_DATE else date.today()
-        closed = [f"{mo:02d}" for mo in range(1, ref.month)]
+        closed = [f"{ref.year:04d}-{mo:02d}" for mo in range(1, ref.month)]
         if CUT_OFF_DATE and ref.day == calendar.monthrange(ref.year, ref.month)[1]:
-            closed.append(f"{ref.month:02d}")
-        if closed:
-            cna_roster_history(str(ref.year), closed)
+            closed.append(f"{ref.year:04d}-{ref.month:02d}")
+        yms = [_prev_year_month(ref.year, 1)] + closed
+        cna_roster_history_ym(yms)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as bg_ex:
         cna_fut = bg_ex.submit(_warm_cna_feeds)

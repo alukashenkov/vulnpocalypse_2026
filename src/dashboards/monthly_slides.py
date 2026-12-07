@@ -1028,9 +1028,9 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
     roster_prog = p.get("roster_progression", False)
     if roster_prog:
         roster_subtitle = (
-            f"  ·  grey = listed CNAs on cve.org (month-end; dashed = incomplete {last['label']})"
+            f"  ·  grey = listed CNAs on cve.org (1st \u2192 month-end; dashed = incomplete {last['label']})"
             if last["partial"]
-            else "  ·  grey = listed CNAs on cve.org (month-end)"
+            else "  ·  grey = listed CNAs on cve.org (1st \u2192 month-end)"
         )
         line_subtitle = "red = distinct CNAs since Jan 1"
     elif roster:
@@ -1050,13 +1050,14 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
     _style_axes(ax)
     ax.grid(False, axis="x")
 
+    bar_w = 0.6
     x = np.arange(len(rows))
     returning = np.array([r["returning"] for r in rows], dtype=float)
     new = np.array([r["new"] for r in rows], dtype=float)
     cumulative = np.array([r["cumulative"] for r in rows], dtype=float)
 
-    b_ret = ax.bar(x, returning, 0.6, color=m.C_BLUE, edgecolor=BG, linewidth=0.8, alpha=0.95, zorder=3)
-    b_new = ax.bar(x, new, 0.6, bottom=returning, color=m.C_GREEN, edgecolor=BG, linewidth=0.8,
+    b_ret = ax.bar(x, returning, bar_w, color=m.C_BLUE, edgecolor=BG, linewidth=0.8, alpha=0.95, zorder=3)
+    b_new = ax.bar(x, new, bar_w, bottom=returning, color=m.C_GREEN, edgecolor=BG, linewidth=0.8,
                    alpha=0.95, zorder=3)
     for i, r in enumerate(rows):
         if not r["partial"]:
@@ -1085,36 +1086,66 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
                 marker="o", markersize=7, markerfacecolor=BG, markeredgecolor=m.C_RED,
                 markeredgewidth=1.8, zorder=5)
 
-    listed_vals = [r["listed"] for r in rows if r.get("listed") is not None]
+    listed_vals = [
+        v for r in rows
+        for v in (r.get("listed"), r.get("listed_start"))
+        if v is not None
+    ]
     listed_peak = max(listed_vals, default=roster or 0)
     y_top = max(cumulative.max() * 1.14, listed_peak * (1.12 if roster_prog else 1.05))
     if roster_prog:
         listed_idx = [i for i, r in enumerate(rows) if r.get("listed") is not None]
-        closed_listed_idx = [i for i in listed_idx if not rows[i]["partial"]]
-        partial_listed_idx = [i for i in listed_idx if rows[i]["partial"]]
-        if closed_listed_idx:
-            ax.plot(x[closed_listed_idx], [rows[i]["listed"] for i in closed_listed_idx],
-                    color=INK2, linestyle="-", linewidth=2.2, marker="o", markersize=6,
-                    markerfacecolor=INK2, markeredgecolor=BG, markeredgewidth=1.0, zorder=5)
-            if partial_listed_idx:
-                tail_idx = [closed_listed_idx[-1]] + partial_listed_idx
-                ax.plot(x[tail_idx], [rows[i]["listed"] for i in tail_idx],
-                        color=INK2, linestyle=(0, (5, 3)), linewidth=2.2, zorder=4)
-                ax.plot(x[partial_listed_idx], [rows[i]["listed"] for i in partial_listed_idx],
-                        linestyle="none", marker="o", markersize=6, markerfacecolor=BG,
-                        markeredgecolor=INK2, markeredgewidth=1.6, zorder=6)
-        else:
-            ax.plot(x[listed_idx], [rows[i]["listed"] for i in listed_idx],
-                    color=INK2, linestyle=(0, (5, 3)), linewidth=2.2, marker="o", markersize=6,
-                    markerfacecolor=BG, markeredgecolor=INK2, markeredgewidth=1.6, zorder=5)
         for i in listed_idx:
             r = rows[i]
-            near_red = (r["listed"] - r["cumulative"]) < 0.06 * y_top
-            t = ax.annotate(f"{r['listed']:,}", xy=(x[i], r["listed"]),
-                            xytext=(0, 20 if near_red else 8), textcoords="offset points",
-                            ha="center", va="bottom", fontsize=F_LABEL, fontweight="bold",
-                            color=INK2, zorder=6)
+            y1 = float(r["listed"])
+            y0 = float(r["listed_start"]) if r.get("listed_start") is not None else y1
+            lo, hi = min(y0, y1), max(y0, y1)
+            h = hi - lo
+            if h > 0:
+                if r["partial"]:
+                    ax.bar(x[i], h, bar_w, bottom=lo, color=INK2, alpha=0.35,
+                           edgecolor=INK2, linewidth=1.0, linestyle=(0, (3, 2)), zorder=4)
+                else:
+                    ax.bar(x[i], h, bar_w, bottom=lo, color=INK2, alpha=0.82,
+                           edgecolor="#D5DDE5", linewidth=0.9, zorder=4)
+            else:
+                ax.plot([x[i] - bar_w / 2, x[i] + bar_w / 2], [y1, y1],
+                        color=INK2, linewidth=2.0,
+                        linestyle=(0, (3, 2)) if r["partial"] else "-", zorder=4)
+        for a, b in zip(listed_idx, listed_idx[1:]):
+            if b != a + 1:
+                continue
+            ya = float(rows[a]["listed"])
+            yb_start = rows[b].get("listed_start")
+            if yb_start is None:
+                continue
+            ax.plot([x[a] + bar_w / 2, x[b] - bar_w / 2], [ya, float(yb_start)],
+                    color=INK2, linestyle=(0, (3, 2)), linewidth=1.1, alpha=0.75, zorder=3)
+        for i in listed_idx:
+            r = rows[i]
+            y1 = float(r["listed"])
+            has_start = r.get("listed_start") is not None
+            y0 = float(r["listed_start"]) if has_start else y1
+            lo, hi = min(y0, y1), max(y0, y1)
+            h = hi - lo
+            near_red = (hi - r["cumulative"]) < 0.06 * y_top
+            top_val = int(y1) if y1 >= y0 else int(y0)
+            top_color = "#D5DDE5" if y1 >= y0 else "#8C99A8"
+            top_size = F_LABEL if y1 >= y0 else F_SMALL
+            t = ax.annotate(f"{top_val:,}", xy=(x[i], hi),
+                            xytext=(0, 20 if near_red else 5), textcoords="offset points",
+                            ha="center", va="bottom", fontsize=top_size, fontweight="bold",
+                            color=top_color, zorder=6)
             _stroke(t, 2.5)
+            if has_start and h > 0 and (lo - r["cumulative"]) >= 0.095 * y_top:
+                bot_val = int(y0) if y1 >= y0 else int(y1)
+                bot_color = "#8C99A8" if y1 >= y0 else "#D5DDE5"
+                bot_size = F_SMALL if y1 >= y0 else F_LABEL
+                t_lo = ax.annotate(f"{bot_val:,}", xy=(x[i], lo),
+                                   xytext=(0, -5), textcoords="offset points",
+                                   ha="center", va="top", fontsize=bot_size, fontweight="bold",
+                                   color=bot_color, zorder=6)
+                _stroke(t_lo, 2.2)
     elif roster:
         ax.axhline(roster, color=INK2, linestyle=(0, (7, 5)), linewidth=1.6, zorder=4)
     for i, r in enumerate(rows):
@@ -1156,9 +1187,14 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
     if roster:
         roster_sub = f"{p['roster_share']:.0f}% of them published in {p['year']}"
         if roster_prog and p.get("roster_start") is not None and p.get("roster_delta") is not None:
+            since = (
+                f"{p['roster_start_label']} 1"
+                if p.get("roster_start_is_first")
+                else p["roster_start_label"]
+            )
             roster_sub = (
                 f"{p['roster_share']:.0f}% published  ·  "
-                f"{p['roster_delta']:+,} since {p['roster_start_label']}"
+                f"{p['roster_delta']:+,} since {since}"
             )
         labels.insert(0, {
             "y": roster, "color": INK2,
