@@ -1026,13 +1026,15 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
 
     roster = p["roster_total"]
     roster_prog = p.get("roster_progression", False)
+    has_new_pub = p.get("roster_new_total") is not None
     if roster_prog:
+        pub_note = "; green fill & n/m = new CNAs that published" if has_new_pub else ""
         roster_subtitle = (
-            f"  ·  grey = listed CNAs on cve.org (1st \u2192 month-end; dashed = incomplete {last['label']})"
+            f"  ·  grey = listed on cve.org (1st \u2192 month-end; dashed = incomplete {last['label']}{pub_note})"
             if last["partial"]
-            else "  ·  grey = listed CNAs on cve.org (1st \u2192 month-end)"
+            else f"  ·  grey = listed on cve.org (1st \u2192 month-end{pub_note})"
         )
-        line_subtitle = "red = distinct CNAs since Jan 1"
+        line_subtitle = "red = distinct since Jan 1"
     elif roster:
         roster_subtitle = f"  ·  dashed = every CNA cve.org lists ({p['roster_retrieved']})"
         line_subtitle = "line = distinct CNAs since Jan 1"
@@ -1041,8 +1043,8 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
         line_subtitle = "line = distinct CNAs since Jan 1"
     fig = _slide(
         f"Active CNAs month by month, {p['year']}",
-        "A CNA counts as active in a month if it published at least one CVE that month  ·  "
-        "bar = active that month, green = publishing for the first time this year  ·  "
+        "Active = published ≥1 CVE that month  ·  "
+        "bar = active (green = first time this year)  ·  "
         + line_subtitle
         + roster_subtitle,
     )
@@ -1092,7 +1094,10 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
         if v is not None
     ]
     listed_peak = max(listed_vals, default=roster or 0)
-    y_top = max(cumulative.max() * 1.14, listed_peak * (1.12 if roster_prog else 1.05))
+    y_top = max(
+        cumulative.max() * 1.14,
+        listed_peak * (1.18 if (roster_prog and has_new_pub) else (1.12 if roster_prog else 1.05)),
+    )
     if roster_prog:
         listed_idx = [i for i, r in enumerate(rows) if r.get("listed") is not None]
         for i in listed_idx:
@@ -1101,13 +1106,20 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
             y0 = float(r["listed_start"]) if r.get("listed_start") is not None else y1
             lo, hi = min(y0, y1), max(y0, y1)
             h = hi - lo
+            new_n = r.get("new_listed")
+            pub_n = r.get("new_listed_published")
+            pub_frac = min(1.0, max(0.0, pub_n / new_n)) if new_n and pub_n is not None else 0.0
             if h > 0:
-                if r["partial"]:
-                    ax.bar(x[i], h, bar_w, bottom=lo, color=INK2, alpha=0.35,
-                           edgecolor=INK2, linewidth=1.0, linestyle=(0, (3, 2)), zorder=4)
-                else:
-                    ax.bar(x[i], h, bar_w, bottom=lo, color=INK2, alpha=0.82,
-                           edgecolor="#D5DDE5", linewidth=0.9, zorder=4)
+                ax.bar(x[i], h, bar_w, bottom=lo, color="#8F9BA8",
+                       alpha=0.35 if r["partial"] else 0.80, edgecolor="none", zorder=4)
+                if pub_frac > 0:
+                    ax.bar(x[i] - bar_w / 2, h, bar_w * pub_frac, bottom=lo, align="edge",
+                           color=m.C_GREEN, alpha=0.38 if r["partial"] else 0.78,
+                           edgecolor="none", zorder=4.2)
+                ax.bar(x[i], h, bar_w, bottom=lo, facecolor="none",
+                       edgecolor=INK2 if r["partial"] else "#D5DDE5",
+                       linewidth=1.0 if r["partial"] else 0.9,
+                       linestyle=(0, (3, 2)) if r["partial"] else "-", zorder=4.5)
             else:
                 ax.plot([x[i] - bar_w / 2, x[i] + bar_w / 2], [y1, y1],
                         color=INK2, linewidth=2.0,
@@ -1132,11 +1144,20 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
             top_val = int(y1) if y1 >= y0 else int(y0)
             top_color = "#D5DDE5" if y1 >= y0 else "#8C99A8"
             top_size = F_LABEL if y1 >= y0 else F_SMALL
+            top_off = 20 if near_red else 5
             t = ax.annotate(f"{top_val:,}", xy=(x[i], hi),
-                            xytext=(0, 20 if near_red else 5), textcoords="offset points",
+                            xytext=(0, top_off), textcoords="offset points",
                             ha="center", va="bottom", fontsize=top_size, fontweight="bold",
                             color=top_color, zorder=6)
             _stroke(t, 2.5)
+            new_n = r.get("new_listed")
+            pub_n = r.get("new_listed_published")
+            if new_n and pub_n is not None:
+                t_pub = ax.annotate(f"{pub_n}/{new_n}", xy=(x[i], hi),
+                                    xytext=(0, top_off + 14), textcoords="offset points",
+                                    ha="center", va="bottom", fontsize=F_SMALL, fontweight="bold",
+                                    color="#58D68D" if pub_n > 0 else "#7F8C8D", zorder=6)
+                _stroke(t_pub, 2.2)
             if has_start and h > 0 and (lo - r["cumulative"]) >= 0.095 * y_top:
                 bot_val = int(y0) if y1 >= y0 else int(y1)
                 bot_color = "#8C99A8" if y1 >= y0 else "#D5DDE5"
@@ -1192,10 +1213,17 @@ def slide_active_cnas(stats, anchor_date, anchor_month_complete=False,
                 if p.get("roster_start_is_first")
                 else p["roster_start_label"]
             )
-            roster_sub = (
-                f"{p['roster_share']:.0f}% published  ·  "
-                f"{p['roster_delta']:+,} since {since}"
-            )
+            if p.get("roster_new_total") and p.get("roster_new_published") is not None:
+                roster_sub = (
+                    f"{p['roster_share']:.0f}% published  ·  {p['roster_delta']:+,} since {since}\n"
+                    f"new in {p['year']}: {p['roster_new_published']}/{p['roster_new_total']} "
+                    f"({p['roster_new_published_share']:.0f}%) published"
+                )
+            else:
+                roster_sub = (
+                    f"{p['roster_share']:.0f}% published  ·  "
+                    f"{p['roster_delta']:+,} since {since}"
+                )
         labels.insert(0, {
             "y": roster, "color": INK2,
             "main": f"{roster:,} listed CNAs",

@@ -334,7 +334,9 @@ CHART_CAPTIONS = {
         "is the whole roster as it grew through the year \u2014 each bar spans "
         "from the CNAs listed on cve.org on the 1st of the month to the last "
         "day, with the next month starting where the previous one ended "
-        "(dashed for the incomplete month's current count) \u2014 so "
+        "(dashed for the incomplete month's current count), and the green share "
+        "and n/m count above each rung show how many of that month's newly "
+        "onboarded CNAs actually published a CVE during the year \u2014 so "
         "the gap between it and the red line is the publishers that have been "
         "silent all year. Two things to read. The "
         "bars barely move while the CVE counts keep climbing, so the extra "
@@ -2807,19 +2809,33 @@ _CNA_DOWNLOAD_LOCK = threading.Lock()
 _CNA_HISTORY_LOCK = threading.Lock()
 
 
-def _count_assigning_cnas(data):
-    """Count assigning partners and role breakdown from a parsed CNAsList.json array."""
+def _extract_assigning_cna_members(data):
+    """Extract ``(members, roles)`` from a parsed ``CNAsList.json`` array.
+
+    ``members`` maps each assigning partner's ``shortName`` to
+    ``[cnaID, organizationName]``. Keyed by ``shortName`` (not ``cnaID``,
+    because cve.org has occasionally issued duplicate ``cnaID`` values), while
+    retaining ``cnaID`` so month-over-month diffs can distinguish rebrands from
+    newly onboarded CNAs.
+    """
     roles = collections.Counter()
-    assigning = set()
+    members = {}
     for record in data:
         if not isinstance(record, dict):
             continue
         cna = record.get("CNA") or {}
         held = {r.get("role") for r in (cna.get("roles") or []) if isinstance(r, dict)}
         roles.update(r for r in held if r)
-        if held & set(CNA_ASSIGNING_ROLES) and record.get("shortName"):
-            assigning.add(record["shortName"])
-    return assigning, dict(roles)
+        sn = record.get("shortName")
+        if held & set(CNA_ASSIGNING_ROLES) and sn:
+            members[sn] = [record.get("cnaID") or "", record.get("organizationName") or ""]
+    return members, dict(roles)
+
+
+def _count_assigning_cnas(data):
+    """Count assigning partners and role breakdown from a parsed CNAsList.json array."""
+    members, roles = _extract_assigning_cna_members(data)
+    return set(members), roles
 
 
 def download_cna_list(data_dir=None):
@@ -2881,13 +2897,14 @@ def cna_roster(data_dir=None):
         print(f"Unexpected CNA list shape in {path}")
         return None
 
-    assigning, roles = _count_assigning_cnas(data)
+    members, roles = _extract_assigning_cna_members(data)
 
     roster = {
-        "total": len(assigning),
+        "total": len(members),
         "partners": len(data),
         "roles": roles,
-        "shortnames": assigning,
+        "shortnames": set(members),
+        "members": members,
         "retrieved": datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d"),
     }
     _cna_roster_cache[key] = roster
@@ -3035,7 +3052,7 @@ def _fetch_cna_list_commits_until(earliest_cutoff, latest_cutoff, single_month=F
 
 
 def _fetch_cna_list_at_sha(sha):
-    """Fetch ``CNAsList.json`` at a specific commit SHA and return ``(total, partners)``."""
+    """Fetch ``CNAsList.json`` at a specific commit SHA and return ``(total, partners, members)``."""
     import urllib.request
 
     url = f"https://raw.githubusercontent.com/{CNA_LIST_REPO}/{sha}/{CNA_LIST_PATH}"
@@ -3046,21 +3063,20 @@ def _fetch_cna_list_at_sha(sha):
         data = json.loads(response.read())
     if not isinstance(data, list) or not data:
         raise ValueError(f"Unexpected CNA list shape at {sha[:10]}")
-    assigning, _ = _count_assigning_cnas(data)
-    return len(assigning), len(data)
+    members, _ = _extract_assigning_cna_members(data)
+    return len(members), len(data), members
 
 
-def cna_roster_history_ym(year_months, data_dir=None):
-    """End-of-month listed CNA counts for a set of ``YYYY-MM`` completed months.
+def cna_roster_history_details(year_months, data_dir=None, include_members=True):
+    """End-of-month listed CNA totals (and optionally member maps) for completed ``YYYY-MM`` months.
 
     ``CNAsList.json`` itself carries no onboarding dates, only the live roster,
-    so month-end counts come from the git commit history of that exact file in
+    so month-end snapshots come from the git commit history of that exact file in
     ``CVEProject/cve-website`` (last commit at or before ``YYYY-MM-<last_day>T23:59:59Z``).
     Closed months are immutable and cached on disk in
     ``$DATA_DIR/cve_org_cna_roster_history.json`` so each closed month is fetched
-    at most once. Returns ``{ym_str: total_int}`` for every resolved month
-    (empty dict if offline and uncached — callers then fall back to the flat
-    current roster ceiling).
+    at most once. Returns ``{ym_str: {"total": int, "members": dict | None}}`` for
+    every resolved month (empty dict if offline and uncached).
     """
     yms_norm = sorted({
         f"{int(ym[:4]):04d}-{int(ym[5:7]):02d}"
@@ -3093,42 +3109,61 @@ def cna_roster_history_ym(year_months, data_dir=None):
             ym for ym in yms_norm
             if not isinstance((cached_months.get(ym) or {}).get("total"), int)
         ]
-        attempt_key = (cache_path, tuple(missing))
-        if missing and attempt_key not in _cna_history_attempted:
+        # Older caches stored totals and SHAs without member lists; backfill
+        # members directly from the cached SHAs without re-cloning git.
+        needs_members = [
+            ym for ym in yms_norm
+            if include_members
+            and ym not in missing
+            and not isinstance((cached_months.get(ym) or {}).get("members"), dict)
+            and isinstance((cached_months.get(ym) or {}).get("sha"), str)
+        ]
+        attempt_key = (cache_path, tuple(missing), tuple(needs_members))
+        if (missing or needs_members) and attempt_key not in _cna_history_attempted:
             _cna_history_attempted.add(attempt_key)
-            cutoffs = {
-                ym: f"{_month_end_date(ym[:4], ym[5:7])}T23:59:59Z"
-                for ym in missing
-            }
-            earliest_year = min(ym[:4] for ym in missing)
-            earliest_cutoff = min(cutoffs.values())
-            latest_cutoff = max(cutoffs.values())
-            print(
-                f"Fetching end-of-month cve.org CNA counts from git history for: "
-                f"{', '.join(missing)}"
-            )
             selected = {}  # ym -> (commit_date, sha)
-            try:
-                selected = _select_cna_list_commits_via_git(earliest_year, cutoffs)
-            except Exception as git_err:  # noqa: BLE001 - fall back to GitHub REST API
+            for ym in needs_members:
+                entry = cached_months[ym]
+                selected[ym] = (entry.get("commit_date") or "", entry["sha"])
+
+            if missing:
+                cutoffs = {
+                    ym: f"{_month_end_date(ym[:4], ym[5:7])}T23:59:59Z"
+                    for ym in missing
+                }
+                earliest_year = min(ym[:4] for ym in missing)
+                earliest_cutoff = min(cutoffs.values())
+                latest_cutoff = max(cutoffs.values())
                 print(
-                    f"Git history lookup failed ({git_err}); "
-                    f"falling back to GitHub commits API..."
+                    f"Fetching end-of-month cve.org CNA counts from git history for: "
+                    f"{', '.join(missing)}"
                 )
                 try:
-                    commits = _fetch_cna_list_commits_until(
-                        earliest_cutoff, latest_cutoff, single_month=(len(missing) == 1),
+                    selected.update(_select_cna_list_commits_via_git(earliest_year, cutoffs))
+                except Exception as git_err:  # noqa: BLE001 - fall back to GitHub REST API
+                    print(
+                        f"Git history lookup failed ({git_err}); "
+                        f"falling back to GitHub commits API..."
                     )
-                except Exception as api_err:  # noqa: BLE001 - network/API failure falls back cleanly
-                    print(f"Failed to fetch cve.org CNA list commit history: {api_err}")
-                    commits = []
+                    try:
+                        commits = _fetch_cna_list_commits_until(
+                            earliest_cutoff, latest_cutoff, single_month=(len(missing) == 1),
+                        )
+                    except Exception as api_err:  # noqa: BLE001 - network/API failure falls back cleanly
+                        print(f"Failed to fetch cve.org CNA list commit history: {api_err}")
+                        commits = []
 
-                for ym in missing:
-                    c_iso = cutoffs[ym]
-                    eligible = [c for c in commits if c[1] <= c_iso]
-                    if eligible:
-                        _, c_date, sha = max(eligible, key=lambda item: (item[1], -item[0]))
-                        selected[ym] = (c_date, sha)
+                    for ym in missing:
+                        c_iso = cutoffs[ym]
+                        eligible = [c for c in commits if c[1] <= c_iso]
+                        if eligible:
+                            _, c_date, sha = max(eligible, key=lambda item: (item[1], -item[0]))
+                            selected[ym] = (c_date, sha)
+            elif needs_members:
+                print(
+                    f"Backfilling cached cve.org CNA member rosters for: "
+                    f"{', '.join(needs_members)}"
+                )
 
             unique_shas = sorted({sha for _, sha in selected.values()})
             sha_counts = {}
@@ -3159,13 +3194,14 @@ def cna_roster_history_ym(year_months, data_dir=None):
             for ym, (c_date, sha) in selected.items():
                 if sha not in sha_counts:
                     continue
-                total, partners = sha_counts[sha]
+                total, partners, members = sha_counts[sha]
                 cached_months[ym] = {
                     "total": total,
                     "partners": partners,
                     "sha": sha,
                     "commit_date": c_date,
                     "as_of": _month_end_date(ym[:4], ym[5:7]),
+                    "members": members,
                 }
                 updated = True
 
@@ -3185,10 +3221,26 @@ def cna_roster_history_ym(year_months, data_dir=None):
                     print(f"Could not write CNA roster history cache {cache_path}: {e}")
 
         return {
-            ym: cached_months[ym]["total"]
+            ym: {
+                "total": cached_months[ym]["total"],
+                "members": (
+                    cached_months[ym]["members"]
+                    if isinstance(cached_months[ym].get("members"), dict)
+                    else None
+                ),
+            }
             for ym in yms_norm
             if isinstance((cached_months.get(ym) or {}).get("total"), int)
         }
+
+
+def cna_roster_history_ym(year_months, data_dir=None):
+    """End-of-month listed CNA counts for a set of ``YYYY-MM`` completed months.
+
+    Thin wrapper around :func:`cna_roster_history_details` returning ``{ym_str: total_int}``.
+    """
+    details = cna_roster_history_details(year_months, data_dir=data_dir, include_members=True)
+    return {ym: info["total"] for ym, info in details.items()}
 
 
 def cna_roster_history(year, closed_months, data_dir=None):
@@ -8883,23 +8935,95 @@ def _prep_active_cnas(stats, anchor_date, anchor_month_complete=False):
     for prev_r, cur_r in zip(rows, rows[1:]):
         if int(cur_r["month"]) != int(prev_r["month"]) + 1:
             needed_yms.append(_prev_year_month(year, cur_r["month"]))
-    history_ym = cna_roster_history_ym(needed_yms)
+    history_details = cna_roster_history_details(needed_yms)
+    history_ym = {ym: info["total"] for ym, info in history_details.items()}
+
+    # Track which CNAs published in which months of the anchor year so each
+    # month's newly onboarded CNAs can be checked for actual publication in
+    # that month or later in the year.
+    pub_by_month = collections.defaultdict(set)
+    for month in months:
+        for cna, n in stats[month][year].items():
+            if n > 0:
+                pub_by_month[cna].add(month)
+
+    def _norm_cna(name):
+        return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+    all_shortnames = set()
+    for info in history_details.values():
+        if isinstance(info.get("members"), dict):
+            all_shortnames.update(info["members"])
+    if roster and isinstance(roster.get("members"), dict):
+        all_shortnames.update(roster["members"])
+    # Only allow normalized/organizationName fallback against archive labels
+    # that do NOT already match any cve.org shortName verbatim (prevents false
+    # matches such as CSAI -> CSA or NCSC-UK -> NCSC, while catching exact
+    # Vulners renamings like SNOW / Snowflake -> SNOWFLAKE).
+    unmatched_norm = {}
+    for cna in pub_by_month:
+        if cna not in all_shortnames:
+            unmatched_norm.setdefault(_norm_cna(cna), []).append(cna)
+
+    def _resolve_pub_months(sn, org):
+        if sn in pub_by_month:
+            return pub_by_month[sn]
+        for cand in (_norm_cna(sn), _norm_cna(org)):
+            if cand and cand in unmatched_norm and len(unmatched_norm[cand]) == 1:
+                return pub_by_month[unmatched_norm[cand][0]]
+        return ()
+
+    def _members_for_ym(ym):
+        info = history_details.get(ym)
+        return info.get("members") if info and isinstance(info.get("members"), dict) else None
+
     for i, r in enumerate(rows):
+        ym = f"{year}-{r['month']}"
         if r["partial"]:
             r["listed"] = roster["total"] if roster else None
+            cur_members = roster.get("members") if roster and isinstance(roster.get("members"), dict) else None
         else:
-            r["listed"] = history_ym.get(f"{year}-{r['month']}")
+            r["listed"] = history_ym.get(ym)
+            cur_members = _members_for_ym(ym)
         if i == 0:
             r["listed_start"] = history_ym.get(prior_ym)
+            prev_members = _members_for_ym(prior_ym)
         elif int(r["month"]) == int(rows[i - 1]["month"]) + 1:
             r["listed_start"] = rows[i - 1]["listed"]
+            prev_members = _members_for_ym(f"{year}-{rows[i - 1]['month']}")
         else:
-            r["listed_start"] = history_ym.get(_prev_year_month(year, r["month"]))
+            p_ym = _prev_year_month(year, r["month"])
+            r["listed_start"] = history_ym.get(p_ym)
+            prev_members = _members_for_ym(p_ym)
         r["listed_delta"] = (
             r["listed"] - r["listed_start"]
             if r["listed"] is not None and r["listed_start"] is not None
             else None
         )
+        if prev_members is not None and cur_members is not None:
+            added_sns = [sn for sn in cur_members if sn not in prev_members]
+            removed_sns = [sn for sn in prev_members if sn not in cur_members]
+            removed_cids = {prev_members[sn][0] for sn in removed_sns if prev_members[sn][0]}
+            # Exclude shortName rebrands whose cnaID disappeared from prev_members
+            # in the same month (e.g. NLOK -> GEN, PureStorage -> Everpure).
+            renames = {sn for sn in added_sns if cur_members[sn][0] and cur_members[sn][0] in removed_cids}
+            new_sns = [sn for sn in added_sns if sn not in renames]
+            renamed_cids = {cur_members[sn][0] for sn in renames}
+            truly_removed = [
+                sn for sn in removed_sns
+                if not (prev_members[sn][0] and prev_members[sn][0] in renamed_cids)
+            ]
+            pub_cnt = sum(
+                1 for sn in new_sns
+                if any(m >= r["month"] for m in _resolve_pub_months(sn, cur_members[sn][1]))
+            )
+            r["new_listed"] = len(new_sns)
+            r["removed_listed"] = len(truly_removed)
+            r["new_listed_published"] = pub_cnt
+        else:
+            r["new_listed"] = None
+            r["removed_listed"] = None
+            r["new_listed_published"] = None
 
     listed_rows = [r for r in rows if r["listed"] is not None]
     ladder_rows = [r for r in rows if r["listed"] is not None and r["listed_start"] is not None]
@@ -8926,6 +9050,15 @@ def _prep_active_cnas(stats, anchor_date, anchor_month_complete=False):
         if roster_progression and roster_total is not None and roster_start is not None
         else None
     )
+    new_rows = [r for r in rows if r["new_listed"] is not None]
+    roster_new_total = sum(r["new_listed"] for r in new_rows) if new_rows else None
+    roster_removed_total = sum(r["removed_listed"] for r in new_rows) if new_rows else None
+    roster_new_published = sum(r["new_listed_published"] for r in new_rows) if new_rows else None
+    roster_new_published_share = (
+        (roster_new_published / roster_new_total * 100.0)
+        if roster_new_total
+        else None
+    )
     return {
         "year": year,
         "rows": rows,
@@ -8940,6 +9073,10 @@ def _prep_active_cnas(stats, anchor_date, anchor_month_complete=False):
         "roster_start_label": roster_start_row["label"] if roster_start_row else None,
         "roster_start_is_first": roster_start_is_first,
         "roster_delta": roster_delta,
+        "roster_new_total": roster_new_total,
+        "roster_removed_total": roster_removed_total,
+        "roster_new_published": roster_new_published,
+        "roster_new_published_share": roster_new_published_share,
     }
 
 
@@ -8953,6 +9090,7 @@ def _write_active_cnas_csv(stats, anchor_date, anchor_month_complete=False,
         writer = csv.DictWriter(
             f, fieldnames=["month", "active_cnas", "new_this_year", "returning",
                            "cumulative_cnas", "listed_cnas_start", "listed_cnas",
+                           "new_listed_cnas", "new_listed_published",
                            "cves", "partial_month"],
         )
         writer.writeheader()
@@ -8965,6 +9103,8 @@ def _write_active_cnas_csv(stats, anchor_date, anchor_month_complete=False,
                 "cumulative_cnas": r["cumulative"],
                 "listed_cnas_start": "" if r["listed_start"] is None else r["listed_start"],
                 "listed_cnas": "" if r["listed"] is None else r["listed"],
+                "new_listed_cnas": "" if r["new_listed"] is None else r["new_listed"],
+                "new_listed_published": "" if r["new_listed_published"] is None else r["new_listed_published"],
                 "cves": r["cves"],
                 "partial_month": "yes" if r["partial"] else "no",
             })
@@ -9042,6 +9182,7 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
             label="Distinct CNAs since Jan 1 (running total)",
         )
 
+    has_new_pub = p.get("roster_new_total") is not None
     listed_vals = [
         v for r in rows
         for v in (r["listed"], r["listed_start"])
@@ -9050,15 +9191,18 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
     listed_peak = max(listed_vals, default=p["roster_total"] or 0)
     y_top = max(
         cumulative.max() * 1.16,
-        listed_peak * (1.12 if p["roster_progression"] else 1.07),
+        listed_peak * (1.16 if (p["roster_progression"] and has_new_pub) else (1.12 if p["roster_progression"] else 1.07)),
     )
 
     year_complete = p["anchor_date"][5:10] == "12-31"
     roster_handle = None
+    roster_pub_handle = None
     # Every CNA the CVE Program lists, drawn as a grey ladder of floating bars:
     # each month's bar rises from the 1st-of-month count (previous month-end) to
     # the last-day count, with thin step connectors showing the next month starts
-    # where the previous one ended.
+    # where the previous one ended. When member diffs are available, the left
+    # green portion of each bar and the n/m label above it show how many of that
+    # month's newly onboarded CNAs published a CVE in the anchor year.
     if p["roster_progression"]:
         last = rows[-1]
         listed_idx = [i for i, r in enumerate(rows) if r["listed"] is not None]
@@ -9068,28 +9212,47 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
             else "Listed CNAs on cve.org (1st \u2192 month-end)"
         )
         roster_handle = matplotlib.patches.Patch(
-            facecolor="#A4B0BE", edgecolor="#D5DDE5", alpha=0.82, linewidth=1.1,
+            facecolor="#8F9BA8", edgecolor="#D5DDE5", alpha=0.82, linewidth=1.1,
             label=roster_legend,
         )
+        if has_new_pub:
+            roster_pub_handle = matplotlib.patches.Patch(
+                facecolor=C_GREEN, edgecolor="#D5DDE5", alpha=0.78, linewidth=1.1,
+                label=f"New CNAs that published in {p['year']} (green fill & n/m above bar)",
+            )
         for i in listed_idx:
             r = rows[i]
             y1 = float(r["listed"])
             y0 = float(r["listed_start"]) if r["listed_start"] is not None else y1
             lo, hi = min(y0, y1), max(y0, y1)
             h = hi - lo
+            new_n = r.get("new_listed")
+            pub_n = r.get("new_listed_published")
+            pub_frac = (
+                min(1.0, max(0.0, pub_n / new_n))
+                if new_n and pub_n is not None
+                else 0.0
+            )
             if h > 0:
-                if r["partial"]:
+                fill_alpha = 0.35 if r["partial"] else 0.80
+                ax.bar(
+                    x[i], h, bar_w, bottom=lo,
+                    color="#8F9BA8", alpha=fill_alpha, edgecolor="none", zorder=4,
+                )
+                if pub_frac > 0:
                     ax.bar(
-                        x[i], h, bar_w, bottom=lo,
-                        color="#A4B0BE", alpha=0.35, edgecolor="#A4B0BE",
-                        linewidth=1.3, linestyle=(0, (3, 2)), zorder=4,
+                        x[i] - bar_w / 2, h, bar_w * pub_frac, bottom=lo, align="edge",
+                        color=C_GREEN, alpha=0.38 if r["partial"] else 0.78,
+                        edgecolor="none", zorder=4.2,
                     )
-                else:
-                    ax.bar(
-                        x[i], h, bar_w, bottom=lo,
-                        color="#A4B0BE", alpha=0.82, edgecolor="#D5DDE5",
-                        linewidth=1.1, zorder=4,
-                    )
+                ax.bar(
+                    x[i], h, bar_w, bottom=lo,
+                    facecolor="none",
+                    edgecolor="#A4B0BE" if r["partial"] else "#D5DDE5",
+                    linewidth=1.3 if r["partial"] else 1.1,
+                    linestyle=(0, (3, 2)) if r["partial"] else "-",
+                    zorder=4.5,
+                )
             else:
                 ax.plot(
                     [x[i] - bar_w / 2, x[i] + bar_w / 2], [y1, y1],
@@ -9120,12 +9283,23 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
             top_val = int(y1) if y1 >= y0 else int(y0)
             top_color = "#D5DDE5" if y1 >= y0 else "#8C99A8"
             top_size = 13.5 if y1 >= y0 else 11.5
+            top_off = 26 if near_red_top else 7
             ax.annotate(
                 f"{top_val:,}", xy=(x[i], hi),
-                xytext=(0, 26 if near_red_top else 7),
+                xytext=(0, top_off),
                 textcoords="offset points", ha="center", va="bottom",
                 fontsize=top_size, fontweight="bold", color=top_color, zorder=6,
             )
+            new_n = r.get("new_listed")
+            pub_n = r.get("new_listed_published")
+            if new_n and pub_n is not None:
+                ax.annotate(
+                    f"{pub_n}/{new_n}", xy=(x[i], hi),
+                    xytext=(0, top_off + 17),
+                    textcoords="offset points", ha="center", va="bottom",
+                    fontsize=11.5, fontweight="bold",
+                    color="#58D68D" if pub_n > 0 else "#7F8C8D", zorder=6,
+                )
             if has_start and h > 0 and (lo - r["cumulative"]) >= 0.085 * y_top:
                 bot_val = int(y0) if y1 >= y0 else int(y1)
                 bot_color = "#8C99A8" if y1 >= y0 else "#D5DDE5"
@@ -9146,29 +9320,49 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
                 if p.get("roster_start_is_first")
                 else f"since end of {p['roster_start_label']}"
             )
-            growth_note = (
-                f"{p['roster_start']:,} \u2192 {p['roster_total']:,} listed CNAs "
-                f"({p['roster_delta']:+,} {since_phrase})"
-                if p["roster_start"] is not None and p["roster_delta"] is not None
-                else f"{p['roster_total']:,} CNAs listed by cve.org"
+            if (
+                p["roster_start"] is not None
+                and p["roster_delta"] is not None
+                and p.get("roster_new_total") is not None
+                and p.get("roster_removed_total")
+            ):
+                growth_note = (
+                    f"{p['roster_start']:,} \u2192 {p['roster_total']:,} listed "
+                    f"({p['roster_delta']:+,} net: +{p['roster_new_total']:,} new, "
+                    f"\u2212{p['roster_removed_total']:,} removed)"
+                )
+            elif p["roster_start"] is not None and p["roster_delta"] is not None:
+                growth_note = (
+                    f"{p['roster_start']:,} \u2192 {p['roster_total']:,} listed CNAs "
+                    f"({p['roster_delta']:+,} {since_phrase})"
+                )
+            else:
+                growth_note = f"{p['roster_total']:,} CNAs listed by cve.org"
+            summary_lines = [growth_note]
+            if p.get("roster_new_total") and p.get("roster_new_published") is not None:
+                summary_lines.append(
+                    f"{p['roster_new_published']:,} of {p['roster_new_total']:,} new CNAs "
+                    f"({p['roster_new_published_share']:.0f}%) published in {p['year']}"
+                )
+            summary_lines.append(
+                f"{p['total_cnas']:,} of {p['roster_total']:,} ({p['roster_share']:.0f}%) {published_in_year}"
             )
             # Place the summary in the open gap between the grey ladder's bottom
             # labels and the red cumulative line across the rightmost months.
-            tail_idx = listed_idx[max(0, len(listed_idx) - 5):]
+            tail_idx = listed_idx[max(0, len(listed_idx) - 4):]
             tail_lows = [
                 min(r["listed"], r["listed_start"])
                 if r["listed_start"] is not None else r["listed"]
                 for r in (rows[j] for j in tail_idx)
             ]
-            gap_top = float(min(tail_lows)) - 0.045 * y_top
+            gap_top = float(min(tail_lows)) - 0.055 * y_top
             gap_bot = float(max(rows[j]["cumulative"] for j in tail_idx)) + 0.065 * y_top
-            gap_y = 0.5 * (gap_top + gap_bot)
+            gap_y = 0.48 * gap_top + 0.52 * gap_bot
             ax.annotate(
-                f"{growth_note}\n"
-                f"{p['total_cnas']:,} of {p['roster_total']:,} ({p['roster_share']:.0f}%) {published_in_year}",
+                "\n".join(summary_lines),
                 xy=(x[listed_idx[-1]] + bar_w / 2, gap_y), xytext=(0, 0), textcoords="offset points",
-                ha="right", va="center", fontsize=13.5, fontweight="bold", color="#A4B0BE",
-                linespacing=1.4, zorder=6,
+                ha="right", va="center", fontsize=13.0, fontweight="bold", color="#A4B0BE",
+                linespacing=1.42, zorder=6,
             )
     elif p["roster_total"]:
         ax.axhline(p["roster_total"], color="#A4B0BE", linestyle=(0, (7, 5)), linewidth=2.0, zorder=4)
@@ -9237,11 +9431,21 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
         ax.spines[spine].set_color("#555555")
 
     if roster_handle is not None:
-        handles = [red_handle, roster_handle, bars_returning, bars_new]
+        handles = [red_handle, roster_handle]
+        if roster_pub_handle is not None:
+            handles.append(roster_pub_handle)
+        handles.extend([bars_returning, bars_new])
         legend_labels = [h.get_label() for h in handles]
     else:
         handles, legend_labels = ax.get_legend_handles_labels()
-    if len(handles) >= 4:
+    if len(handles) >= 5:
+        fig.legend(
+            handles, legend_labels, loc="lower center", bbox_to_anchor=(0.10, 0.028, 0.86, 0.095),
+            mode="expand", ncol=2, facecolor="#262626", edgecolor="#444444", fontsize=13.0,
+            handletextpad=0.6, borderpad=0.5, framealpha=0.95,
+        )
+        bottom_pad = 0.172
+    elif len(handles) >= 4:
         fig.legend(
             handles, legend_labels, loc="lower center", bbox_to_anchor=(0.10, 0.030, 0.86, 0.068),
             mode="expand", ncol=2, facecolor="#262626", edgecolor="#444444", fontsize=13.5,
