@@ -9565,9 +9565,14 @@ def plot_daily_by_month(daily_counts, anchor_date, anchor_month_complete=False,
     ncols = n if n <= 4 else -(-n // 2)
     nrows = -(-n // ncols)
 
+    # 50% taller than the original (4.6 * nrows + 2.6), capped so the
+    # tight-cropped PNG never exceeds square (height <= width).
+    fig_w = max(13, ncols * 3.6 + 1.5)
+    fig_h = min((4.6 * nrows + 2.6) * 1.5, fig_w - 0.4)
+
     plt.style.use("dark_background")
     fig, axes = plt.subplots(
-        nrows, ncols, figsize=(max(13, ncols * 3.6 + 1.5), 4.6 * nrows + 2.6),
+        nrows, ncols, figsize=(fig_w, fig_h),
         sharey=True, squeeze=False, facecolor="#1E1E1E",
     )
     y_top = p["y_max"] * 1.16
@@ -9646,7 +9651,7 @@ def plot_daily_by_month(daily_counts, anchor_date, anchor_month_complete=False,
     headline += f"  ·  {busiest_lbl}: {busiest['date'].strftime('%b')} {busiest['date'].day}, {busiest['count']:,} CVEs"
     fig.suptitle(
         f"CVEs Published per Day, Month by Month ({p['year']})\n{headline}",
-        fontsize=21, fontweight="bold", color="#FFFFFF", y=0.995,
+        fontsize=21, fontweight="bold", color="#FFFFFF", y=1.0 - 0.06 / fig_h,
     )
 
     from matplotlib.lines import Line2D
@@ -9658,15 +9663,15 @@ def plot_daily_by_month(daily_counts, anchor_date, anchor_month_complete=False,
         Patch(color=C_RED, label="Busiest day of the year (count in red)"),
     ]
     fig.legend(
-        handles=handles, loc="lower center", bbox_to_anchor=(0.10, 0.035, 0.80, 0.05),
+        handles=handles, loc="lower center", bbox_to_anchor=(0.10, 0.42 / fig_h, 0.80, 0.58 / fig_h),
         mode="expand", ncol=4, facecolor="#262626", edgecolor="#444444", fontsize=14,
         handletextpad=0.6, borderpad=0.5, framealpha=0.95,
     )
     plt.figtext(
-        0.5, 0.008, f"{_stamp()} | Data Source: Vulners CVE Archive",
+        0.5, 0.10 / fig_h, f"{_stamp()} | Data Source: Vulners CVE Archive",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    plt.tight_layout(rect=[0.01, 0.10, 0.99, 0.94], h_pad=2.5, w_pad=1.2)
+    plt.tight_layout(rect=[0.01, 1.18 / fig_h, 0.99, 1.0 - 0.72 / fig_h], h_pad=2.5, w_pad=1.2)
     _add_logo(fig)
     plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
     plt.close()
