@@ -6879,10 +6879,45 @@ def plot_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, outpu
     fig, ax = plt.subplots(1, 1, figsize=(_SPEED_FIG_W, fig_h), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
-    ax.plot(date_series, ma_2025, color=C_BLUE, label=f"{prev_year} Daily Speed (30-day MA)", linewidth=2.5, alpha=0.85)
-    ax.plot(date_series, ma_2026, color="#FF4757", label=f"{current_year} Daily Speed (30-day MA)", linewidth=3)
+    lbl_25 = (
+        f"{prev_year} Daily Speed (30-day MA: {ma_2025[-1]:,.1f}/day)"
+        if ma_2025 else f"{prev_year} Daily Speed (30-day MA)"
+    )
+    lbl_26 = (
+        f"{current_year} Daily Speed (30-day MA: {ma_2026[-1]:,.1f}/day)"
+        if ma_2026 else f"{current_year} Daily Speed (30-day MA)"
+    )
+    ax.plot(date_series, ma_2025, color=C_BLUE, label=lbl_25, linewidth=2.5, alpha=0.85)
+    ax.plot(date_series, ma_2026, color="#FF4757", label=lbl_26, linewidth=3)
     ax.fill_between(date_series, ma_2025, color=C_BLUE, alpha=0.08)
     ax.fill_between(date_series, ma_2026, color="#FF4757", alpha=0.08)
+
+    if date_series and ma_2026:
+        end_x, end_y = date_series[-1], ma_2026[-1]
+        ax.plot(
+            end_x, end_y, marker="o", markersize=7, color="#FF4757",
+            markeredgecolor="#1E1E1E", markeredgewidth=1.4, zorder=6,
+        )
+        # Keep the callout inside the axes so tight-cropping never widens the
+        # figure past _SPEED_FIG_W; place left of the tip (the tip sits at the
+        # right edge for any multi-day series).
+        place_right = len(date_series) <= 1
+        recent_hi = max(ma_2026[max(0, len(ma_2026) - 21):-1], default=end_y)
+        lift = (not place_right) and recent_hi > end_y * 0.96 and end_y < y_top * 0.88
+        ax.annotate(
+            f"{end_y:,.1f}/day",
+            xy=(end_x, end_y),
+            xytext=(12, 0) if place_right else (-14, 18 if lift else 0),
+            textcoords="offset points",
+            ha="left" if place_right else "right",
+            va="bottom" if lift else "center",
+            fontsize=14,
+            fontweight="bold",
+            color="#FFFFFF",
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="#262626", edgecolor="#FF4757", linewidth=1.6, alpha=0.95),
+            arrowprops=dict(arrowstyle="-", color="#FF4757", lw=1.4, shrinkA=0, shrinkB=5),
+            zorder=7,
+        )
 
     # Highlight 2026 YTD Avg Speed prominently on the chart
     ax.axhline(
