@@ -337,6 +337,20 @@ def slide_yearly_cumulative(daily_counts, anchor_date_str, output_filename=SLIDE
         ha="right", va="bottom", fontsize=F_SMALL, fontweight="bold", color=INK, zorder=6,
     )
     _stroke(t, 2.5)
+    # Full 2022 in one month finish line, shown once 2026 YTD is within 95% of it.
+    m22_total, m22_info = p["month_2022_total"], p["month_2022_info"]
+    if p["month_2022_show"] and m22_total:
+        ax.hlines(
+            m22_total, ref_dates[0], p["guide_xmax"],
+            color=INK, linestyle="--", linewidth=1.2, alpha=0.5, zorder=1,
+        )
+        t = ax.annotate(
+            f"{m22_total:,}  {p['month_2022_label']}",
+            xy=(m22_info["cross_x"] if m22_info else p["guide_xmax"], m22_total),
+            xytext=(-14 if m22_info else 0, 5), textcoords="offset points",
+            ha="right", va="bottom", fontsize=F_SMALL, fontweight="bold", color=INK, zorder=6,
+        )
+        _stroke(t, 2.5)
     # The forecast passed: a star on its line, the date below and to the right.
     if p["forecast_info"]:
         fi = p["forecast_info"]
@@ -371,6 +385,17 @@ def slide_yearly_cumulative(daily_counts, anchor_date_str, output_filename=SLIDE
             # Above-left: below the line is the 2× star and its date.
             f"reached {ri['short_date_str']}", xy=(ri["cross_x"], ri["cross_y"]),
             xytext=(-14, 5), textcoords="offset points", ha="right", va="bottom",
+            fontsize=F_SMALL, fontweight="bold", color=goal_color, zorder=7,
+        )
+        _stroke(t, 2.5)
+    if p["month_2022_show"] and m22_info:
+        ax.plot(
+            m22_info["cross_x"], m22_info["cross_y"], marker="*", markersize=20,
+            color=goal_color, markeredgecolor=INK, markeredgewidth=0.8, zorder=7,
+        )
+        t = ax.annotate(
+            f"reached {m22_info['short_date_str']}", xy=(m22_info["cross_x"], m22_info["cross_y"]),
+            xytext=(-14, -8), textcoords="offset points", ha="right", va="top",
             fontsize=F_SMALL, fontweight="bold", color=goal_color, zorder=7,
         )
         _stroke(t, 2.5)

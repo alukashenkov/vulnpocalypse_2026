@@ -7116,10 +7116,49 @@ def _prep_yearly_cumulative(daily_counts, anchor_date_str):
     goal_info = _reached(goal_total) if goal_total > 0 else None
     round_info = _reached(CUMULATIVE_ROUND_TOTAL)
 
-    # The forecast finish line and the 2× and round-number lines must stay in
-    # view, so the axis peaks at whichever is tallest.
-    axis_peak = max(max(totals.values()) if totals else 0, FIRST_FORECAST_TOTAL, goal_total,
-                    CUMULATIVE_ROUND_TOTAL)
+    # "Full 2022 in one month" finish line: the cumulative 2026 level where a
+    # single calendar month publishes as many CVEs as all of 2022. If an earlier
+    # month already reached it, lock onto that first month; otherwise track the
+    # current month's target and show it once 2026 YTD is within 95% of it.
+    month_2022_total = None
+    month_2022_label = None
+    month_2022_month = None
+    month_2022_show = False
+    month_2022_info = None
+    total_2022 = totals["2022"]
+    if total_2022 > 0 and cumulative_series["2026"]:
+        cum_before_month = 0
+        for mo in range(1, anchor_month + 1):
+            mo_end_cum = cum_before_month
+            for ref_dt, val in zip(dates_series["2026"], cumulative_series["2026"]):
+                if ref_dt.month == mo:
+                    mo_end_cum = val
+            target = cum_before_month + total_2022
+            mo_abbr = datetime(2024, mo, 1).strftime("%b")
+            if mo_end_cum >= target:
+                month_2022_total = target
+                month_2022_month = mo_abbr
+                month_2022_label = f"Full 2022 in one month ({mo_abbr})"
+                month_2022_show = True
+                month_2022_info = _reached(target)
+                break
+            if mo == anchor_month:
+                month_2022_total = target
+                month_2022_month = mo_abbr
+                month_2022_label = f"Full 2022 in one month ({mo_abbr})"
+                month_2022_show = final_2026 >= 0.95 * target
+                month_2022_info = _reached(target) if month_2022_show else None
+            cum_before_month = mo_end_cum
+
+    # The forecast finish line and the 2×, round-number, and active monthly
+    # finish lines must stay in view, so the axis peaks at whichever is tallest.
+    axis_peak = max(
+        max(totals.values()) if totals else 0,
+        FIRST_FORECAST_TOTAL,
+        goal_total,
+        CUMULATIVE_ROUND_TOTAL,
+        month_2022_total if month_2022_show and month_2022_total else 0,
+    )
 
     return {
         "ref_dates": ref_dates,
@@ -7140,6 +7179,11 @@ def _prep_yearly_cumulative(daily_counts, anchor_date_str):
         "goal_info": goal_info,
         "round_total": CUMULATIVE_ROUND_TOTAL,
         "round_info": round_info,
+        "month_2022_total": month_2022_total,
+        "month_2022_month": month_2022_month,
+        "month_2022_label": month_2022_label,
+        "month_2022_show": month_2022_show,
+        "month_2022_info": month_2022_info,
         "forecast_info": forecast_info,
         "axis_peak": axis_peak,
     }
@@ -7299,6 +7343,32 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
         color="#FFFFFF",
         zorder=2
     )
+    # Full 2022 in one month finish line, shown once 2026 YTD is within 95% of it.
+    month_2022_total = p["month_2022_total"]
+    month_2022_info = p["month_2022_info"]
+    if p["month_2022_show"] and month_2022_total:
+        ax.hlines(
+            y=month_2022_total,
+            xmin=ref_dates[0],
+            xmax=guide_xmax,
+            color="#FFFFFF",
+            linestyle="--",
+            linewidth=1.5,
+            alpha=0.6,
+            zorder=1
+        )
+        ax.annotate(
+            f"{month_2022_total:,}  {p['month_2022_label']}",
+            xy=(month_2022_info["cross_x"] if month_2022_info else guide_xmax, month_2022_total),
+            xytext=(-18 if month_2022_info else 0, 6),
+            textcoords="offset points",
+            ha="right",
+            va="bottom",
+            fontsize=12,
+            fontweight="bold",
+            color="#FFFFFF",
+            zorder=2
+        )
 
     ax.grid(True, color="#444444", linestyle="--", alpha=0.5)
     ax.set_ylabel("Cumulative CVE Count", fontsize=16, fontweight="bold", color="#FFFFFF")
@@ -7451,6 +7521,33 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
             textcoords="offset points",
             ha="right",
             va="bottom",
+            fontsize=12,
+            fontweight="bold",
+            color="#FFFFFF",
+            bbox=dict(boxstyle="round,pad=0.4", fc="#262626", ec=CUMULATIVE_MARK_STAR, alpha=0.9, lw=1.5),
+            arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=-0.2", color=CUMULATIVE_MARK_STAR, lw=1.5),
+            zorder=6
+        )
+
+    # Full 2022 in one month reached: star on the line, callout below-left so it
+    # stays clear of the line's label above and the 100,000 callout well below.
+    if p["month_2022_show"] and month_2022_info:
+        ax.plot(
+            month_2022_info["cross_x"],
+            month_2022_info["cross_y"],
+            marker="*",
+            color=CUMULATIVE_MARK_STAR,
+            markersize=22,
+            markeredgecolor="#FFFFFF",
+            zorder=6
+        )
+        ax.annotate(
+            f"Full 2022 in {p['month_2022_month']} on {month_2022_info['short_date_str']}",
+            xy=(month_2022_info["cross_x"], month_2022_info["cross_y"]),
+            xytext=(-50, -35),
+            textcoords="offset points",
+            ha="right",
+            va="top",
             fontsize=12,
             fontweight="bold",
             color="#FFFFFF",
