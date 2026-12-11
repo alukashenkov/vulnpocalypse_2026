@@ -442,8 +442,8 @@ def slide_yearly_cumulative(daily_counts, anchor_date_str, output_filename=SLIDE
 
 # ── 2. Publishing speed ─────────────────────────────────────────────────────
 
-def slide_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, output_filename=SLIDE_FILES["ytd_growth"]):
-    p = m._prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str)
+def slide_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, output_filename=SLIDE_FILES["ytd_growth"], daily_counts=None):
+    p = m._prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, daily_counts=daily_counts)
     cur, prev = p["current_year"], p["prev_year"]
     dates, ma25, ma26 = p["date_series"], p["ma_2025"], p["ma_2026"]
     f25, f26 = p["final_speed_25"], p["final_speed_26"]

@@ -6778,11 +6778,12 @@ def plot_incomplete_month_sankey(
     saved_files_log.append(f"Saved incomplete-month Sankey chart to {os.path.abspath(output_filename)}")
 
 
-def _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str):
+def _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, daily_counts=None):
     """Everything ``plot_ytd_growth`` draws, before any layout. Shared with the
     slide renderer (``monthly_slides``)."""
     current_year = int(anchor_date_str[:4])  # display year, derived from the data anchor
     prev_year = current_year - 1
+    prev_prev_year = current_year - 2
     start_date = datetime(current_year, 1, 1)
     try:
         end_date = datetime.strptime(anchor_date_str, "%Y-%m-%d")
@@ -6829,14 +6830,48 @@ def _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str):
         daily_values_2025.append(count_25)
         daily_values_2026.append(count_26)
 
-    # Compute 30-day moving averages of daily counts (i - 29 .. i inclusive = 30 days)
+    # Compute true trailing 30-day moving averages (dt - 29 .. dt inclusive = 30
+    # calendar days), reaching back into December of the preceding year in
+    # January so New Year's Day does not drag the start of the curve toward 0.
+    # Falls back to an expanding within-year window only when prior-December
+    # counts are not available.
+    by_year = {
+        str(prev_year): daily_counts_2025,
+        str(current_year): daily_counts_2026,
+    }
+    if daily_counts:
+        prev_prev_counts = daily_counts.get(str(prev_prev_year))
+        if prev_prev_counts:
+            by_year[str(prev_prev_year)] = prev_prev_counts
+
+    has_dec_prev = any(daily_counts_2025.get(f"12-{d:02d}", 0) for d in range(2, 32))
+    prev_prev_map = by_year.get(str(prev_prev_year), {})
+    has_dec_prev_prev = any(prev_prev_map.get(f"12-{d:02d}", 0) for d in range(2, 32))
+
+    def _trailing_30(target_dt):
+        total = 0
+        for offset in range(30):
+            d = target_dt - timedelta(days=offset)
+            total += by_year.get(str(d.year), {}).get(d.strftime("%m-%d"), 0)
+        return total / 30.0
+
     ma_2025 = []
     ma_2026 = []
-    for i in range(len(dates_2026)):
+    for i, dt in enumerate(dates_2026):
         start_idx = max(0, i - 29)
         window_size = i + 1 - start_idx
-        ma_2025.append(sum(daily_values_2025[start_idx : i + 1]) / window_size)
-        ma_2026.append(sum(daily_values_2026[start_idx : i + 1]) / window_size)
+        if i < 29 and has_dec_prev_prev:
+            try:
+                dt_prev = datetime(prev_year, dt.month, dt.day)
+            except ValueError:
+                dt_prev = datetime(prev_year, 2, 28)
+            ma_2025.append(_trailing_30(dt_prev))
+        else:
+            ma_2025.append(sum(daily_values_2025[start_idx : i + 1]) / window_size)
+        if i < 29 and has_dec_prev:
+            ma_2026.append(_trailing_30(dt))
+        else:
+            ma_2026.append(sum(daily_values_2026[start_idx : i + 1]) / window_size)
 
     # Compute overall YTD averages early to make them prominent in chart labels/lines
     days_count = len(dates_2026)
@@ -6858,11 +6893,11 @@ def _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str):
     }
 
 
-def plot_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, output_filename="cve_monthly_stats_comparison_ytd_growth.png"):
+def plot_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, output_filename="cve_monthly_stats_comparison_ytd_growth.png", daily_counts=None):
     """
     Plots YTD growth over the same date in 2025 for all days in 2026 up to anchor_date_str.
     """
-    p = _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str)
+    p = _prep_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, daily_counts=daily_counts)
     current_year = p["current_year"]
     prev_year = p["prev_year"]
     date_series = p["date_series"]
@@ -6948,6 +6983,9 @@ def plot_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, outpu
     # top, and letting matplotlib pick its own would break the two apart. The
     # bottom stays at 0 so no curve can read as a negative speed.
     ax.set_ylim(0, y_top)
+    if date_series:
+        pad_days = max(1, min(6, round(len(date_series) * 0.03)))
+        ax.set_xlim(date_series[0], date_series[-1] + timedelta(days=pad_days))
 
     ax.xaxis.set_major_locator(mdates.MonthLocator())
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%b"))
@@ -10676,8 +10714,9 @@ def _run_monthly(results, report_buf):
         daily_counts_2025=daily_counts_2025,
         daily_counts_2026=daily_counts_2026,
         anchor_date_str=anchor_date,
+        daily_counts=daily_counts,
     )
-    _queue_web("plot_ytd_growth", daily_counts_2025, daily_counts_2026, anchor_date)
+    _queue_web("plot_ytd_growth", daily_counts_2025, daily_counts_2026, anchor_date, daily_counts=daily_counts)
 
     # CVEs per day, one small panel per month of the anchor year.
     slide_inputs["daily_by_month"] = dict(
