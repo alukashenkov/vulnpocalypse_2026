@@ -2217,7 +2217,7 @@ def slide_cwe_chrome(chrome_cves, anchor_date, output_filename=SLIDE_FILES["cwe_
     # Laid out in inches from the edges: the title band and the strip on top,
     # the date ticks and month names underneath, the grid as tall as its rows.
     top_in = (1 - CONTENT_TOP) * SLIDE_H
-    strip_in, gap_in, bottom_in = 1.05, 0.11, 1.24
+    strip_in, gap_in, bottom_in = 1.35, 0.11, 1.24
     grid_in = (len(rows) + 0.2) * CHROME_CWE_ROW_IN
     fig_h = max(SLIDE_H, top_in + strip_in + gap_in + grid_in + bottom_in)
     lead_w, lead_n = lead_count.most_common(1)[0]
@@ -2243,26 +2243,98 @@ def slide_cwe_chrome(chrome_cves, anchor_date, output_filename=SLIDE_FILES["cwe_
     xs = np.arange(n)
     colors = [m.C_RED if i in milestone_idx else m.C_BLUE for i in range(n)]
     _chrome_release_bars(axc, xs, [t - r for t, r in zip(totals, reserved)], reserved, colors)
-    axc.set_ylim(0, max(totals) * 1.45)
+    axc.set_ylim(0, max(totals) * 1.65)
     axc.set_xlim(-0.7, n - 0.3)
     axc.set_xticks([])
+    # Rotate bar counts 90° so 60+ tightly packed releases (including adjacent
+    # 3-digit bars) never collide horizontally.
+    count_anns = []
     for i, tot in enumerate(totals):
-        axc.annotate(f"{tot:,}", xy=(i, tot), xytext=(0, 2), textcoords="offset points", ha="center", va="bottom",
-                     fontsize=6.5, fontweight="bold", color=INK, zorder=5)
-    # The milestone's number over its first release. A "Chrome N" tag is about
-    # four bars wide, so one that would sit level with the previous tag within
-    # that distance is raised clear of it.
-    y_top = max(totals) * 1.45
-    pt_per_cve = strip_in * 72 / y_top
-    prev = None     # (bar index, tag height in points above the axis)
-    for i in sorted(milestone_idx):
-        y_pt = totals[i] * pt_per_cve + 11
-        if prev is not None and i - prev[0] <= 4 and abs(y_pt - prev[1]) < 10:
-            y_pt = prev[1] + 10
-        axc.annotate(f"Chrome {releases[i]['major']}" if totals[i] >= 50 else str(releases[i]["major"]),
-                     xy=(i, totals[i]), xytext=(0, y_pt - totals[i] * pt_per_cve), textcoords="offset points",
-                     ha="center", va="bottom", fontsize=7.5, fontweight="bold", color=m.C_RED, zorder=5)
-        prev = (i, y_pt)
+        ann = axc.annotate(
+            f"{tot:,}", xy=(i, tot), xytext=(0, 3), textcoords="offset points",
+            ha="center", va="bottom", rotation=90, fontsize=6.0, fontweight="bold",
+            color=INK, zorder=5,
+        )
+        count_anns.append(ann)
+
+    # Place milestone tags ("Chrome N") using actual rendered bounding boxes so
+    # they never collide with any bar, rotated count, or neighboring tag. When
+    # lifted above its own count, a thin vertical leader ties the tag to its bar.
+    px_per_pt = fig.dpi / 72.0
+
+    def _place_milestone_tags():
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        axc_box = axc.get_window_extent(renderer)
+        pad_x = 3.0 * px_per_pt
+        pad_y = 2.5 * px_per_pt
+        # Every bar + its count label is an obstacle.
+        obstacles = []
+        count_tops = []
+        for i, ann in enumerate(count_anns):
+            cb = ann.get_window_extent(renderer)
+            count_tops.append(cb.y1)
+            bx0 = axc.transData.transform((i - 0.42, 0))[0]
+            bx1 = axc.transData.transform((i + 0.42, totals[i]))[0]
+            by0 = axc.transData.transform((i, 0))[1]
+            by1 = max(cb.y1, axc.transData.transform((i, totals[i]))[1])
+            obstacles.append((min(bx0, cb.x0) - pad_x, by0, max(bx1, cb.x1) + pad_x, by1 + pad_y))
+
+        tag_artists = []
+        max_tag_y1 = axc_box.y0
+        for i in sorted(milestone_idx):
+            label = f"Chrome {releases[i]['major']}" if totals[i] >= 50 else str(releases[i]["major"])
+            bar_top_y = axc.transData.transform((i, totals[i]))[1]
+            start_y_px = count_tops[i] + 3.5 * px_per_pt
+            y_off_pt = (start_y_px - bar_top_y) / px_per_pt
+            x_off_pt = 0.0
+            ann = axc.annotate(
+                label, xy=(i, totals[i]), xytext=(x_off_pt, y_off_pt),
+                textcoords="offset points", ha="center", va="bottom",
+                fontsize=7.5, fontweight="bold", color=m.C_RED, zorder=6,
+            )
+            tag_artists.append(ann)
+            # Keep the rightmost tag from overflowing past the right margin.
+            bb = ann.get_window_extent(renderer)
+            right_limit = axc_box.x1 + 6.0 * px_per_pt
+            if bb.x1 > right_limit:
+                x_off_pt -= (bb.x1 - right_limit) / px_per_pt
+                ann.xyann = (x_off_pt, y_off_pt)
+                bb = ann.get_window_extent(renderer)
+
+            # Lift clear of every obstacle (bars, counts, and earlier tags).
+            for _ in range(30):
+                hit_top = None
+                for ox0, oy0, ox1, oy1 in obstacles:
+                    if bb.x0 < ox1 and bb.x1 > ox0 and bb.y0 < oy1 and bb.y1 > oy0:
+                        hit_top = oy1 if hit_top is None else max(hit_top, oy1)
+                if hit_top is None:
+                    break
+                y_off_pt += (hit_top - bb.y0) / px_per_pt + 0.8
+                ann.xyann = (x_off_pt, y_off_pt)
+                bb = ann.get_window_extent(renderer)
+
+            obstacles.append((bb.x0 - pad_x, bb.y0 - pad_y, bb.x1 + pad_x, bb.y1 + pad_y))
+            max_tag_y1 = max(max_tag_y1, bb.y1)
+            # Draw a subtle vertical leader when the tag had to lift noticeably.
+            if bb.y0 - count_tops[i] > 8.0 * px_per_pt:
+                y0_data = axc.transData.inverted().transform((0, count_tops[i] + 2.0 * px_per_pt))[1]
+                y1_data = axc.transData.inverted().transform((0, bb.y0 - 2.0 * px_per_pt))[1]
+                ln, = axc.plot([i, i], [y0_data, y1_data], color=m.C_RED, alpha=0.45,
+                               linewidth=0.7, zorder=4, clip_on=False)
+                tag_artists.append(ln)
+        return tag_artists, max_tag_y1, axc_box.y1
+
+    tag_artists, max_tag_y1, axc_top_y = _place_milestone_tags()
+    if max_tag_y1 > axc_top_y:
+        # Expand ylim once if a stacked tag reached past the top of the strip.
+        axc_h_px = axc.get_window_extent(fig.canvas.get_renderer()).height
+        extra = (max_tag_y1 - axc_top_y) / max(axc_h_px, 1.0)
+        for art in tag_artists:
+            art.remove()
+        axc.set_ylim(0, axc.get_ylim()[1] * (1.0 + extra + 0.08))
+        _place_milestone_tags()
+
     fig.text(left - 0.012, strip_bottom + 0.09 / fig_h, "CVEs per release", ha="right", va="bottom",
              fontsize=F_SMALL, fontweight="bold", color=INK2)
 
@@ -2293,7 +2365,7 @@ def slide_cwe_chrome(chrome_cves, anchor_date, output_filename=SLIDE_FILES["cwe_
         ax.scatter(rx, ry, s=rs, facecolors="none", edgecolors=m.C_YELLOW, linewidths=1.3, zorder=4)
     for x, y, s_, v in zip(bx, by, bs, (cell[(i, rows[y])] for i, y in zip(bx, by))):
         if np.sqrt(s_) >= 10.5:
-            t = ax.text(x, y, f"{v}", ha="center", va="center", fontsize=6 if v < 100 else 5.3,
+            t = ax.text(x, y, f"{v}", ha="center", va="center", fontsize=5.8 if v < 100 else 4.9,
                         fontweight="bold", color=INK, zorder=4)
             _stroke(t, 1.2)
     ax.set_yticks(range(len(rows)))
@@ -2320,18 +2392,34 @@ def slide_cwe_chrome(chrome_cves, anchor_date, output_filename=SLIDE_FILES["cwe_
         lbl.set_color(m.C_RED if i in milestone_idx else "#CCCCCC")
     ax.tick_params(axis="x", pad=3)
     month_y = -0.52 / ax_h_in
+    month_spans = []
     month_start = 0
     for i in range(1, n + 1):
         if i == n or releases[i]["date"].month != releases[month_start]["date"].month:
-            fmt = "%b" if i - month_start <= 2 else "%B"
             mx, ha = (month_start - 0.3, "left") if i == n and i - month_start == 1 else ((month_start + i - 1) / 2.0, "center")
-            ax.text(mx, month_y, releases[month_start]["date"].strftime(fmt),
-                    transform=ax.get_xaxis_transform(), ha=ha, va="top",
-                    fontsize=F_SMALL, fontweight="bold", color=INK2)
+            dt0 = releases[month_start]["date"]
+            txt = ax.text(mx, month_y, dt0.strftime("%B"),
+                          transform=ax.get_xaxis_transform(), ha=ha, va="top",
+                          fontsize=F_SMALL, fontweight="bold", color=INK2)
+            month_spans.append((txt, dt0, i - month_start))
             if i < n:
                 for a in (ax, axc):
                     a.axvline(i - 0.5, color=GRID, linewidth=0.8, alpha=0.8, zorder=1)
             month_start = i
+    # Abbreviate any month name wider than its column span (or colliding with a
+    # neighbor) to its 3-letter form so labels like January/February and
+    # November/December never overlap.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    min_gap_px = 5.0 * px_per_pt
+    for txt, dt0, span_cols in month_spans:
+        span_px = span_cols * col_in * fig.dpi
+        if txt.get_window_extent(renderer).width > span_px - min_gap_px:
+            txt.set_text(dt0.strftime("%b"))
+    for (t1, d1, _), (t2, d2, _) in zip(month_spans, month_spans[1:]):
+        if t1.get_window_extent(renderer).x1 + min_gap_px > t2.get_window_extent(renderer).x0:
+            t1.set_text(d1.strftime("%b"))
+            t2.set_text(d2.strftime("%b"))
 
     from matplotlib.patches import Patch
     handles = [

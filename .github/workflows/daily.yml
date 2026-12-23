@@ -7,7 +7,9 @@ on:
     # Off-peak hourly backup: every build chains tomorrow's waiter itself via
     # workflow_dispatch + environment wait timers (zero runner minutes while
     # waiting), so this cron is purely a self-healing fallback if a waiter is
-    # ever cancelled or lost.
+    # ever cancelled or lost. After the final 2027-01-01 build succeeds, this
+    # workflow disables itself so the cron stops firing completely; manual
+    # bugfix rebuilds stay available via build.yml.
     - cron: "43 0-23 * * *"
   workflow_dispatch:
     inputs:
@@ -30,18 +32,16 @@ jobs:
   #
   # GitHub's cron scheduler cannot be relied on: in Nov-Dec 2026 it dropped
   # most hourly ticks, leaving 15-20h gaps and whole days with no tick inside a
-  # single job's 6-hour wait window (Dec 2 had a single tick at 17:41 UTC,
-  # 6h49m before 00:30, then nothing for 15+ hours). Instead of betting on
-  # cron, each build dispatches tomorrow's waiter (inputs.wait_for=YYYY-MM-DD)
-  # via workflow_dispatch. The waiter decomposes the wait until 00:30 UTC into
+  # single job's 6-hour wait window. Instead of betting on cron, each build
+  # dispatches tomorrow's waiter (inputs.wait_for=YYYY-MM-DD) via
+  # workflow_dispatch. The waiter decomposes the wait until 00:30 UTC into
   # static GitHub Environment wait timers (wait-12h .. wait-15m, which pause on
   # GitHub's servers with zero runner minutes allocated), then sleeps only the
   # final few minutes in `await` before building at 00:30:00 UTC sharp.
   #
-  # The dashboard freezes on the full-2026 snapshot: automated runs stop after
-  # 2027-01-01, and any run in 2027 is pinned to 2026 via
-  # CVE_CUT_OFF_DATE=2026-12-31. Manual runs (workflow_dispatch with empty
-  # wait_for) always build immediately.
+  # The 2026 dashboard freezes on the full-2026 snapshot: the final automated
+  # run executes on 2027-01-01 (pinned to 2026-12-31), after which this
+  # scheduled workflow disables itself. Use build.yml for manual bugfix rebuilds.
   gate:
     runs-on: ubuntu-latest
     permissions:
@@ -77,7 +77,7 @@ jobs:
                   --jq "[.workflow_runs[] | select(.id != $RUN_ID) | .id] | reverse | .[]")
             for id in $ids; do
               taken=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq \
-                "any(.jobs[]; .name == \"build-and-deploy\" and ((.started_at // .created_at // \"\") >= \"${day}T00:00:00Z\") and (.conclusion == \"success\" or .status != \"completed\"))")
+                "any(.jobs[]; (.name == \"build-and-deploy\" or (.name | endswith(\"/ build-and-deploy\"))) and ((.started_at // .created_at // \"\") >= \"${day}T00:00:00Z\") and (.conclusion == \"success\" or .status != \"completed\"))")
               if [[ "$taken" == "true" ]]; then
                 echo "Build for $day already ran or is running (run $id)."
                 return 0
@@ -151,7 +151,8 @@ jobs:
             # otherwise ensure a waiter is armed for the next 00:30 UTC.
             today=$(date -u +%Y-%m-%d)
             if [[ "$today" > "2027-01-01" ]]; then
-              echo "Frozen on the full-2026 snapshot; skipping."
+              echo "Frozen on the full-2026 snapshot; disabling daily.yml scheduler (use build.yml for manual rebuilds)."
+              gh api -X PUT "repos/$REPO/actions/workflows/daily.yml/disable" || true
             elif (( 10#$(date -u +%H%M) < 30 )); then
               if ! already_built "$today" && ! has_waiter "$today"; then
                 echo "No waiter active for $today; dispatching one."
@@ -160,7 +161,8 @@ jobs:
             elif already_built "$today"; then
               tomorrow=$(date -u -d "$today + 1 day" +%Y-%m-%d)
               if [[ "$tomorrow" > "2027-01-01" ]]; then
-                echo "Today built and frozen after 2027-01-01; nothing to schedule."
+                echo "Final 2027-01-01 build already completed; disabling daily.yml scheduler."
+                gh api -X PUT "repos/$REPO/actions/workflows/daily.yml/disable" || true
               elif ! already_built "$tomorrow" && ! has_waiter "$tomorrow"; then
                 echo "No waiter active for $tomorrow; dispatching one."
                 gh workflow run daily.yml --repo "$REPO" --ref "$REF" -f "wait_for=$tomorrow"
@@ -269,7 +271,7 @@ jobs:
                   --jq "[.workflow_runs[] | select(.id != $RUN_ID) | .id] | reverse | .[]")
             for id in $ids; do
               taken=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq \
-                "any(.jobs[]; .name == \"build-and-deploy\" and ((.started_at // .created_at // \"\") >= \"${day}T00:00:00Z\") and (.conclusion == \"success\" or .status != \"completed\"))")
+                "any(.jobs[]; (.name == \"build-and-deploy\" or (.name | endswith(\"/ build-and-deploy\"))) and ((.started_at // .created_at // \"\") >= \"${day}T00:00:00Z\") and (.conclusion == \"success\" or .status != \"completed\"))")
               if [[ "$taken" == "true" ]]; then
                 echo "Build for $day already ran or is running (run $id)."
                 return 0
@@ -302,125 +304,18 @@ jobs:
         needs.gate.outputs.action == 'build' ||
         (needs.gate.outputs.action == 'wait' && needs.await.outputs.proceed == 'true')
       )
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       pages: write
       id-token: write
-    # Never deploy two builds at once. Job-level, not workflow-level, so a
-    # waiting run holds no lock and a manual run builds immediately.
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
-    env:
-      # Deterministic set/dict ordering so table row ties render the same daily.
-      PYTHONHASHSEED: "0"
-    steps:
-      # Check out the current branch tip, not github.sha: a chained waiter is
-      # dispatched ~24h before build-and-deploy runs, so github.sha is
-      # yesterday's commit and would revert anything pushed during the wait.
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.ref_name }}
-
-      # The decompressed archive is ~5.4 GB (~11 GB peak during delta merge).
-      # Only reclaim space when under 20 GB free, targeting just the few
-      # multi-GB SDK trees in parallel (~5-8s vs ~60s for full disk-cleanup actions).
-      - name: Ensure disk space
-        run: |
-          avail_gb=$(df -BG --output=avail "${{ runner.temp }}" | tail -1 | tr -dc '0-9')
-          echo "Available disk space on runner.temp: ${avail_gb} GB"
-          if (( avail_gb < 20 )); then
-            sudo rm -rf /usr/local/lib/android &
-            sudo rm -rf /usr/share/dotnet &
-            sudo rm -rf /opt/ghc &
-            wait
-            df -h "${{ runner.temp }}"
-          fi
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: requirements.txt
-
-      - name: Cache Matplotlib font list
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/matplotlib
-          key: mpl-fontcache-${{ runner.os }}-py312-${{ hashFiles('requirements.txt') }}
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - uses: actions/configure-pages@v6
-
-      - name: Build site
-        env:
-          DATA_DIR: ${{ runner.temp }}/data
-          SITE_DIR: ${{ runner.temp }}/site
-          VULNERS_API_KEY: ${{ secrets.VULNERS_API_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          if [[ "$(date -u +%Y-%m-%d)" > "2026-12-31" ]]; then
-            export CVE_CUT_OFF_DATE="2026-12-31"
-          else
-            export CVE_CUT_OFF_DATE=""
-          fi
-          python -m src
-
-      - name: Discard the downloaded archive
-        if: always()
-        run: rm -rf "${{ runner.temp }}/data"
-
-      # deploy-pages looks the artifact up exactly once, right after the upload
-      # finalizes, and GitHub's artifact listing is eventually consistent: on
-      # 2026-11-21 and 2026-11-25 it returned "Found 0 artifacts" a second after
-      # a successful upload, failing a finished build. Three guards:
-      #  - the name carries the run attempt, so a re-run never sees the earlier
-      #    attempt's artifact as well ("Multiple artifacts named github-pages",
-      #    which is how the 2026-11-21 re-run failed);
-      #  - the artifact is polled until the listing shows it;
-      #  - a failed deploy is retried once after a pause.
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: ${{ runner.temp }}/site
-          name: github-pages-${{ github.run_attempt }}
-
-      - name: Wait for the artifact to be listed
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NAME: github-pages-${{ github.run_attempt }}
-        run: |
-          for i in $(seq 1 24); do
-            n=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=$NAME" --jq '.total_count' || echo 0)
-            if [[ "$n" -ge 1 ]]; then echo "Artifact $NAME listed after ${i} check(s)."; exit 0; fi
-            sleep 5
-          done
-          echo "::warning::Artifact $NAME still not listed after 2 minutes; deploying anyway."
-
-      - id: deployment
-        uses: actions/deploy-pages@v5
-        continue-on-error: true
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
-
-      - name: Pause before retrying the deploy
-        if: steps.deployment.outcome == 'failure'
-        run: sleep 60
-
-      - id: deployment_retry
-        if: steps.deployment.outcome == 'failure'
-        uses: actions/deploy-pages@v5
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
 
   # Arm tomorrow's 00:30 UTC waiter as soon as today's build finishes (even on
-  # a transient build failure, so one bad day never breaks the chain).
+  # a transient build failure, so one bad day never breaks the chain). Once the
+  # final 2027-01-01 build succeeds, disable this scheduled workflow so it stops
+  # running altogether (manual bugfix rebuilds stay available via build.yml).
   schedule-next:
     needs: [build-and-deploy]
     if: >-
@@ -438,11 +333,17 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
+          BUILD_RESULT: ${{ needs.build-and-deploy.result }}
         run: |
           today=$(date -u +%Y-%m-%d)
           tomorrow=$(date -u -d "$today + 1 day" +%Y-%m-%d)
           if [[ "$tomorrow" > "2027-01-01" ]]; then
-            echo "Frozen on the full-2026 snapshot; not scheduling $tomorrow."
+            if [[ "$BUILD_RESULT" == "success" ]]; then
+              echo "Final 2027-01-01 build succeeded; disabling daily.yml scheduler (use build.yml for manual rebuilds)."
+              gh api -X PUT "repos/$REPO/actions/workflows/daily.yml/disable" || echo "::warning::Could not auto-disable daily.yml; it will still no-op."
+            else
+              echo "Final 2027-01-01 build failed; leaving daily.yml enabled so the hourly backup retries today."
+            fi
             exit 0
           fi
           waiter=$(gh api "repos/$REPO/actions/workflows/daily.yml/runs?per_page=100" --jq \

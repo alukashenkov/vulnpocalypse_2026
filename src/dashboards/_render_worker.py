@@ -21,7 +21,9 @@ def init_render_worker(state):
         os.chdir(out_dir)
 
     from src.dashboards import monthly
+    from src.stats.runtime import set_local_mode
 
+    set_local_mode(state["local"])
     monthly._LOCAL = state["local"]
     monthly._WRITE_CSV = state["write_csv"]
     monthly._SLIDES = state["slides"]

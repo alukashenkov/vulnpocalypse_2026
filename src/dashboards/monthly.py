@@ -21,18 +21,7 @@ import time
 from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta
 
-try:
-    import orjson as _orjson
-except ImportError:
-    _orjson = None
-
-import glob
-import gzip
-import ijson
 import numpy as np
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 import matplotlib
 matplotlib.use("Agg")  # headless: never needs a display in CI
 import matplotlib.pyplot as plt
@@ -47,7 +36,129 @@ from matplotlib.path import Path
 
 from ..base import Dashboard, DashboardResult
 from . import _scan_worker
-from ._scan_worker import (
+from ..stats.epss import (
+    AGING_MAX_AGE,
+    AGING_MAX_DATE_DRIFT_DAYS,
+    AGING_SNAPSHOTS_BACK,
+    EPSS_FEED_BASE_URL,
+    EPSS_HIGH_CUTOFF,
+    EPSS_RECALL_YEARS_BACK,
+    EPSS_ROWS_YEARS_BACK,
+    _epss_data_dir,
+    _shift_years,
+    calculate_cohort_aging_stats,
+    cohort_aging_from_rows,
+    download_historical_epss_scores,
+    download_latest_epss_scores,
+    epss_date_from_filename,
+    epss_recall_by_year,
+    load_epss_scores_csv,
+    read_epss_model_version,
+    resolve_aging_snapshots,
+)
+from ..stats.fanout import (
+    AUDIT_CACHE_BASENAME,
+    AUDIT_CACHE_MAX_AGE_H,
+    FANOUT_EXCLUDE,
+    FANOUT_GROUPS,
+    FANOUT_OSV_PREFIXES,
+    FANOUT_PRODUCTS,
+    FANOUT_REGISTRIES,
+    FANOUT_TRACKERS,
+    FANOUT_VENDOR_ADVISORIES,
+    LIBDEPS_STATES,
+    PYPI_CACHE_BASENAME,
+    PYPI_JSON_URL,
+    SEARCH_ID_CACHE_BASENAME,
+    VULNERS_AUDIT_URL,
+    VULNERS_SEARCH_ID_URL,
+    VULNERS_SEARCH_LUCENE_URL,
+    VULNERSOSV_CACHE_BASENAME,
+    VULNERSOSV_FIELDS,
+    VULNERSOSV_MAX_DOCS,
+    VULNERSOSV_REGISTRIES,
+    _FANOUT_MS_DISTRO,
+    _FANOUT_RHSA,
+    _FANOUT_VENDOR_WORDS,
+    _PKG_VARIANT_SUFFIX,
+    _audit_cache_path,
+    _audit_distro_pairs,
+    _audit_is_fix,
+    _fanout_route,
+    _fanout_route_advisory,
+    _fanout_vendor_product,
+    _fetch_audit_cve_api,
+    _library_range,
+    _version_tuple,
+    fanout_breakdown,
+    fanout_cpe_mismatch,
+    fanout_packages,
+    fetch_audit_cve,
+    fetch_cve_document,
+    fetch_pypi_projects,
+    fetch_vulnersosv,
+    library_dependents,
+    library_dependents_status,
+    nvd_cpe_matches,
+    prefetch_audit_cves,
+)
+from ..stats.feeds import (
+    CNA_ASSIGNING_ROLES,
+    CNA_LIST_BASENAME,
+    CNA_LIST_BRANCH,
+    CNA_LIST_COMMITS_URL,
+    CNA_LIST_GIT_URL,
+    CNA_LIST_HISTORY_BASENAME,
+    CNA_LIST_PATH,
+    CNA_LIST_REPO,
+    CNA_LIST_URL,
+    CVE_ASSIGNER_CACHE_BASENAME,
+    CVE_RECORD_API,
+    KEV_CATALOG_BASENAME,
+    KEV_CATALOG_URL,
+    CveAssignerLookup,
+    _CNA_HISTORY_SOURCE,
+    _count_assigning_cnas,
+    _extract_assigning_cna_members,
+    _fetch_cna_list_at_sha,
+    _fetch_cna_list_commits_until,
+    _github_headers,
+    _http_session,
+    _month_end_date,
+    _prev_year_month,
+    _read_json_cached,
+    _select_cna_list_commits_via_git,
+    _write_json_cached,
+    cache_fetched_at,
+    cna_label_folds,
+    cna_roster,
+    cna_roster_history,
+    cna_roster_history_details,
+    cna_roster_history_ym,
+    download_cisa_kev,
+    download_cna_list,
+    kev_additions_by_month,
+    load_cisa_kev_cves,
+    warm_active_cna_roster_history as _warm_active_cna_roster_history,
+)
+from ..stats.metrics import (
+    clamp_growth,
+    current_month_projection_yoy as _current_month_projection_yoy,
+    daily_publication_series,
+    fit_yoy_regression,
+    last_full_week_sunday as _last_full_week_sunday,
+    monthly_flow_rank_order,
+    months_between as _months_between,
+    resolve_anchor_date,
+    robust_log_trend,
+    top_n_names,
+    trailing_daily_ma as _trailing_daily_ma,
+    wild_exploited_by_month,
+)
+from ..stats.runtime import require_local_mode as _local_only
+from ..stats.runtime import set_local_mode
+from ..stats.scanner import (
+    DEFAULT_TRACKED_YEARS,
     _ANDROID_BULLETIN_URL,
     _CHROME_FIX_VER,
     _CHROME_NESSUS_VER,
@@ -56,80 +167,17 @@ from ._scan_worker import (
     _android_row,
     _chrome_row,
     fanout_record,
+    scan_cve_archive,
 )
-
-# ── Shared in-memory JSON file cache & thread-local HTTP session pool ────────
-_JSON_FILE_CACHE = {}  # path -> ((mtime_ns, size), parsed_obj)
-_JSON_FILE_LOCK = threading.Lock()
-_THREAD_LOCAL = threading.local()
-
-
-def _http_session():
-    """Per-thread pooled requests.Session with retries (keep-alive across calls)."""
-    sess = getattr(_THREAD_LOCAL, "http_session", None)
-    if sess is None:
-        sess = requests.Session()
-        adapter = HTTPAdapter(
-            pool_connections=16,
-            pool_maxsize=32,
-            max_retries=Retry(
-                total=3,
-                backoff_factor=1,
-                status_forcelist=[429, 500, 502, 503, 504],
-                allowed_methods=["GET", "POST"],
-            ),
-        )
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
-        _THREAD_LOCAL.http_session = sess
-    return sess
-
-
-def _read_json_cached(path):
-    """Parse ``path`` once per ``(mtime_ns, size)``; returns ``None`` on error."""
-    try:
-        st = os.stat(path)
-        sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        return None
-    with _JSON_FILE_LOCK:
-        hit = _JSON_FILE_CACHE.get(path)
-        if hit is not None and hit[0] == sig:
-            return hit[1]
-    try:
-        with open(path, "rb") as f:
-            raw = f.read()
-        data = _orjson.loads(raw) if _orjson is not None else json.loads(raw)
-    except (OSError, ValueError):
-        return None
-    with _JSON_FILE_LOCK:
-        _JSON_FILE_CACHE[path] = (sig, data)
-    return data
-
-
-def _write_json_cached(path, data):
-    """Write ``data`` to ``path`` and refresh the in-memory file cache."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if _orjson is not None:
-        raw = _orjson.dumps(data)
-        with open(path, "wb") as f:
-            f.write(raw)
-    else:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-    try:
-        st = os.stat(path)
-        sig = (st.st_mtime_ns, st.st_size)
-        with _JSON_FILE_LOCK:
-            _JSON_FILE_CACHE[path] = (sig, data)
-    except OSError:
-        pass
 
 # Configuration
 TOP_N = 15
+# This 2026 edition freezes on the final full-year snapshot (2026-12-31).
+# Any run on or after 2027-01-01 caps automatically at FREEZE_DATE even if
+# CVE_CUT_OFF_DATE is unset, while remaining manually rebuildable for bugfixes.
+FREEZE_DATE = "2026-12-31"
 # Cap the analysis at a fixed date ("YYYY-MM-DD"); None = through the last full
-# day. Env-overridable so the final 2026 run can be pinned to 2026-12-31 (full
-# year) — the workflow sets CVE_CUT_OFF_DATE at the year boundary.
+# day (up to FREEZE_DATE).
 CUT_OFF_DATE = os.getenv("CVE_CUT_OFF_DATE") or None
 _WRITE_CSV = False   # published path writes no CSV; a local caller may flip this
 # Also render every chart a second time as a 16:9 presentation slide (see
@@ -159,12 +207,7 @@ def configure_local_run():
     local-only data sources."""
     global _LOCAL, _WRITE_CSV, _SLIDES, _SANKEY_MONTH_ORDER
     _LOCAL = _WRITE_CSV = _SLIDES = _SANKEY_MONTH_ORDER = True
-
-
-def _local_only(what):
-    if not _LOCAL:
-        raise RuntimeError(f"{what} is a local-only data source; the site build must not fetch it "
-                           "(see configure_local_run).")
+    set_local_mode(True)
 
 # Last day the numbers actually cover (the anchor). Set by count_monthly_cves()
 # and stamped into every chart footer next to the generation date; the two are
@@ -204,18 +247,6 @@ CUMULATIVE_MARK_MULTIPLE = 2
 # A round-number tier above it, drawn and starred the same way.
 CUMULATIVE_ROUND_TOTAL = 100_000
 CUMULATIVE_MARK_STAR = "#FFBB33"
-
-
-def clamp_growth(g_m):
-    """Bound a projected YoY growth factor.
-
-    The fitted trend is extrapolated as-is — there is no ceiling. Only the floor
-    is real: below -100% a month would publish a negative number of CVEs. An
-    earlier version also capped growth at +300%, which silently flattened the
-    tail of the year once the regression line climbed past it (December 2026
-    reached +299.5%, half a point from being truncated without any visible sign).
-    """
-    return max(-1.0, g_m)
 
 
 # Charts, in the order they appear on the page (written into the out_dir given
@@ -565,933 +596,6 @@ FANOUT_EXTRA_CVES = [
     "CVE-2026-111497",  # brotli (Google)
     "CVE-2026-123158",  # OpenSSH sshd, musl without PAM password bypass
 ]
-# Reference types that are not downstream changes: scanners and detection
-# content, CVE mirrors and aggregators, exploit and news feeds, KEV lists.
-FANOUT_EXCLUDE = {
-    "nessus", "openvas", "nuclei", "tenable", "qualysblog", "veracode", "snyk",
-    "ptsecurity", "cvelist", "nvd", "euvd", "vulnrichment", "circl", "cnnvd", "cnvd",
-    "bdu_fstec", "attackerkb", "ncsc", "jvn", "kaspersky", "cve", "vulnersosv", "cert",
-    "githubexploit", "gitee", "kitploit", "packetstorm", "packetstormnews", "exploitdb",
-    "metasploit", "seebug", "zdt", "thn", "talosblog", "rapid7blog", "avleonov",
-    "hackerone", "zdi", "wizblog", "akamaiblog", "nodejsblog", "vulncheck_kev", "ics",
-    "wordfence", "patchstack", "chrome", "epss", "cisa", "cisa_kev", "mssecure", "securelist",
-    "wired", "impervablog", "anthropic", "krebs", "threatpost", "malwarebytes", "schneier",
-    "trendmicroblog", "googleprojectzero", "checkpoint_advisories",
-}
-# Per-CVE tracker pages of vendors that also issue advisories — a page, not a
-# change; the advisories are counted instead.
-FANOUT_TRACKERS = {"redhatcve", "ubuntucve", "susecve", "debiancve"}
-# Reference type -> who issued the record.
-FANOUT_GROUPS = {
-    "redhat": "Red Hat", "ubuntu": "Ubuntu", "suse": "SUSE", "opensuse": "SUSE",
-    "debian": "Debian", "amazon": "Amazon Linux", "oraclelinux": "Oracle Linux",
-    "rocky": "Rocky Linux", "almalinux": "AlmaLinux", "fedora": "Fedora", "mageia": "Mageia",
-    "alpinelinux": "Alpine", "cgr": "Chainguard", "wolfi": "Chainguard",
-    "cbl_mariner": "Azure Linux", "photon": "VMware Photon", "rosalinux": "ROSA Linux",
-    "redos": "RED OS", "astralinux": "Astra Linux", "slackware": "Slackware",
-    "freebsd": "FreeBSD", "freebsd_advisory": "FreeBSD", "virtuozzo": "Virtuozzo",
-    "cloudlinux": "CloudLinux", "gentoo": "Gentoo", "archlinux": "Arch Linux",
-    "ibm": "IBM", "aix": "IBM", "hpe": "HPE", "f5": "F5 / NGINX", "nginx": "F5 / NGINX",
-    "broadcom": "Broadcom", "arista": "Arista", "cisco": "Cisco", "nvidia": "NVIDIA",
-    "oracle": "Oracle", "acronis": "Acronis", "mscve": "Microsoft", "mskb": "Microsoft",
-    "apple": "Apple", "mozilla": "Mozilla", "atlassian": "Atlassian", "gitlab": "GitLab",
-    "juniper": "Juniper", "paloalto": "Palo Alto", "fortinet": "Fortinet", "huawei": "Huawei",
-    "github": "GitHub Advisory Database", "pypa": "PyPI", "rubygems": "RubyGems",
-    "friendsofphp": "Packagist (PHP)", "spring": "Spring", "npm": "npm",
-    "ivanti": "Ivanti", "samba": "Samba", "sqlite": "SQLite", "curl": "curl", "openssl": "OpenSSL",
-    "kernel": "kernel.org", "xen": "Xen", "qemu": "QEMU", "vmware": "VMware", "citrix": "Citrix",
-    "dell": "Dell", "lenovo": "Lenovo", "intel": "Intel", "amd": "AMD", "sap": "SAP", "siemens": "Siemens",
-    "schneider": "Schneider Electric", "jenkins": "Jenkins", "drupal": "Drupal", "joomla": "Joomla",
-    "moodle": "Moodle", "nodejs": "Node.js", "php": "PHP", "postgresql": "PostgreSQL", "mysql": "MySQL",
-    "kubernetes": "Kubernetes", "docker": "Docker", "haproxy": "HAProxy", "openbsd": "OpenBSD", "netbsd": "NetBSD",
-}
-# OSV mirrors many of the above under its own ids; the prefix says whose
-# record it is. ``None`` = not a downstream change (per-CVE tracker entries,
-# OSS-Fuzz, malicious-package reports, upstream's own advisories).
-FANOUT_OSV_PREFIXES = [
-    ("RHSA-", "Red Hat"), ("RHBA-", "Red Hat"), ("RHEA-", "Red Hat"),
-    ("USN-", "Ubuntu"), ("LSN-", "Ubuntu"), ("UBUNTU-CVE-", None),
-    ("DSA-", "Debian"), ("DLA-", "Debian"), ("DTSA-", "Debian"), ("DEBIAN-CVE-", None),
-    ("SUSE-", "SUSE"), ("OPENSUSE-", "SUSE"),
-    ("ALSA-", "AlmaLinux"), ("ALBA-", "AlmaLinux"), ("ALEA-", "AlmaLinux"),
-    ("RLSA-", "Rocky Linux"), ("RXSA-", "Rocky Linux"), ("ELSA-", "Oracle Linux"),
-    ("MGASA-", "Mageia"), ("ALPINE-", "Alpine"), ("CGA-", "Chainguard"), ("GLSA-", "Gentoo"),
-    ("ASA-", "Arch Linux"), ("BIT-", "Bitnami"), ("MINI-", "Minimus"),
-    ("CLSA-", "CloudLinux"), ("OESA-", "openEuler"), ("AZL-", "Azure Linux"), ("ROOT-OS-", "Root OS"),
-    ("BELL-", "BellSoft"), ("ECHO-", "Echo"), ("CLEANSTART-", "CleanStart"), ("JLSEC-", "Jetify"),
-    ("GHSA-", "GitHub Advisory Database"), ("GO-", "Go (pkg.go.dev)"), ("PYSEC-", "PyPI"),
-    ("RUSTSEC-", "crates.io"), ("HSEC-", "Haskell"), ("PSF-", "Python (PSF)"), ("RSEC-", "R (CRAN)"),
-    ("MAL-", None), ("CURL-", None), ("OSV-", None), ("GSD-", None), ("UVI-", None),
-    ("EUVD-", None), ("CVE-", None),
-]
-_FANOUT_RHSA = re.compile(r"^(RH[SBE]A-\d{4}:\d+)")
-
-
-def _fanout_route(ref_type, ref_id):
-    """(issuer, canonical id) for one reference, or ``None`` when it is not a
-    downstream record. Canonical ids let the same advisory seen through two
-    sources (a vendor feed and OSV) count once."""
-    rid = str(ref_id).strip().upper()
-    if ref_type in FANOUT_EXCLUDE or ref_type in FANOUT_TRACKERS:
-        return None
-    if ref_type == "osv":
-        rid = rid[4:] if rid.startswith("OSV:") else rid
-        for prefix, group in FANOUT_OSV_PREFIXES:
-            if rid.startswith(prefix):
-                if group is None:
-                    return None
-                break
-        else:
-            group = "OSV (other ecosystems)"
-    else:
-        group = FANOUT_GROUPS.get(ref_type)
-        if group is None:
-            group = f"other: {ref_type}"
-    # Canonical forms.
-    if group == "Red Hat":
-        mr = _FANOUT_RHSA.match(rid)
-        rid = mr.group(1) if mr else rid
-    elif group == "Debian":
-        rid = re.sub(r"^DEBIAN:", "", rid)
-        rid = re.sub(r":[0-9A-F]+$", "", rid)
-    elif group == "Alpine":
-        rid = "ALPINE-" + re.sub(r"^ALPINE[:-]", "", rid)
-    elif group == "Chainguard":
-        rid = re.sub(r"^(CHAINGUARD|WOLFI):", "", rid)
-    elif group == "FreeBSD":
-        rid = re.sub(r"^FREEBSD_ADVISORY:", "", rid)
-    elif group == "Azure Linux":          # CBLMARINER:83249 and AZL-83249 are one record
-        rid = re.sub(r"^(CBLMARINER:|AZL-)", "AZL-", rid)
-    elif group == "CloudLinux":           # CLSA-2026:177… and CLSA-2026-177… are one record
-        rid = rid.replace(":", "-")
-    return group, rid
-
-
-# ── Fan-out, the accurate way: Vulners ``audit/cve`` ─────────────────────────
-# ``POST /api/v4/audit/cve {"cve": id}`` returns ``affectedPackages``: one entry
-# per fixed package per distro release — ``{id: advisory, name: package,
-# range, registry, distro: [family, release]}``. That is the downstream
-# picture at the resolution a fleet schedules it: a package update on a
-# product release. Responses are cached for a day in DATA_DIR; the archive
-# references (``fanout_breakdown``) stay as the offline fallback.
-VULNERS_AUDIT_URL = "https://vulners.com/api/v4/audit/cve"
-AUDIT_CACHE_BASENAME = "vulners_audit_cache.json"
-AUDIT_CACHE_MAX_AGE_H = 24
-
-# distro family (as ``audit/cve`` names it) -> product name on the slide
-FANOUT_PRODUCTS = {
-    "rhel": "Red Hat Enterprise Linux", "almalinux": "AlmaLinux", "rocky": "Rocky Linux",
-    "ubuntu": "Ubuntu", "ubuntu-pro": "Ubuntu Pro (ESM)", "debian": "Debian",
-    "sles": "SUSE Linux Enterprise (SLES)", "sles-sap": "SUSE Linux Enterprise for SAP",
-    "sled": "SUSE Linux Enterprise Desktop",
-    "sle-rt": "SUSE Linux Enterprise Real Time", "sl-micro": "SUSE Linux Micro", "slem": "SUSE Linux Micro",
-    "opensuse-leap": "openSUSE Leap", "opensuse-tumbleweed": "openSUSE Tumbleweed",
-    "amzn": "Amazon Linux", "fedora": "Fedora", "oracle": "Oracle Linux", "oraclelinux": "Oracle Linux",
-    "ol": "Oracle Linux",
-    "astra": "Astra Linux", "mageia": "Mageia", "openeuler": "openEuler", "alpine": "Alpine Linux",
-    "wolfi": "Wolfi (Chainguard)", "chainguard": "Chainguard", "minimos": "MinimOS (Minimus)",
-    "hummingbird": "Hummingbird", "freebsd": "FreeBSD", "photon": "VMware Photon OS",
-    "gentoo": "Gentoo", "arch": "Arch Linux", "cbl-mariner": "Azure Linux", "azurelinux": "Azure Linux",
-    "rosa": "ROSA Linux", "rosa-server": "ROSA Server", "rosa-virtualization": "ROSA Virtualization",
-    "redos": "RED OS", "cloudlinux": "CloudLinux", "virtuozzo": "Virtuozzo",
-}
-FANOUT_REGISTRIES = {"golang": "Go modules", "npm": "npm", "pypi": "PyPI", "maven": "Maven",
-                     "cargo": "crates.io", "rubygems": "RubyGems", "gem": "RubyGems",
-                     "composer": "Packagist", "nuget": "NuGet", "conan": "Conan"}
-# Package-name suffixes that are the same build, not another product to patch.
-_PKG_VARIANT_SUFFIX = re.compile(r"-(debuginfo|debugsource|devel|doc|docs|headers|source|dbg|dbgsym|common|libs)$")
-
-
-def _audit_cache_path():
-    return os.path.join(os.path.abspath(os.getenv("DATA_DIR") or os.getcwd()), AUDIT_CACHE_BASENAME)
-
-
-def _fetch_audit_cve_api(cve_id, api_key):
-    try:
-        r = _http_session().post(
-            VULNERS_AUDIT_URL,
-            headers={"X-Api-Key": api_key, "Content-Type": "application/json"},
-            json={"cve": cve_id},
-            timeout=60,
-        )
-        r.raise_for_status()
-        result = r.json().get("result")
-    except (requests.RequestException, ValueError) as e:
-        print(f"audit/cve failed for {cve_id}: {e}")
-        return None
-    return result if isinstance(result, dict) else None
-
-
-def prefetch_audit_cves(cve_ids, max_age_h=AUDIT_CACHE_MAX_AGE_H):
-    """Concurrently fetch any missing/stale ``audit/cve`` entries in ``cve_ids``
-    and flush the cache once."""
-    _local_only("Vulners audit/cve")
-    path = _audit_cache_path()
-    loaded = _read_json_cached(path)
-    cache = dict(loaded) if isinstance(loaded, dict) else {}
-    now = datetime.now()
-    todo = []
-    for cve_id in dict.fromkeys(cve_ids):
-        hit = cache.get(cve_id)
-        if hit and isinstance(hit, dict) and "fetched" in hit and hit.get("result") is not None:
-            try:
-                if (now - datetime.fromisoformat(hit["fetched"])).total_seconds() / 3600 < max_age_h:
-                    continue
-            except ValueError:
-                pass
-        todo.append(cve_id)
-    if not todo:
-        return
-    api_key = os.getenv("VULNERS_API_KEY")
-    if not api_key:
-        return
-    changed = False
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(todo))) as ex:
-        for cve_id, result in zip(todo, ex.map(lambda c: _fetch_audit_cve_api(c, api_key), todo)):
-            if result is not None:
-                cache[cve_id] = {"fetched": datetime.now().isoformat(timespec="seconds"), "result": result}
-                changed = True
-    if changed:
-        try:
-            _write_json_cached(path, cache)
-        except OSError as e:
-            print(f"Could not write {path}: {e}")
-
-
-def fetch_audit_cve(cve_id, max_age_h=AUDIT_CACHE_MAX_AGE_H):
-    """``audit/cve`` result for one CVE (``{"cve", "affectedPackages", "affectedCpe"}``),
-    from a cache entry younger than ``max_age_h`` or the API (``max_age_h=0``
-    always asks the API, keeping the cache as the fallback). ``None`` without an
-    API key or on failure — the caller falls back to the archive references."""
-    _local_only("Vulners audit/cve")
-    path = _audit_cache_path()
-    loaded = _read_json_cached(path)
-    cache = loaded if isinstance(loaded, dict) else {}
-    hit = cache.get(cve_id)
-    if hit and isinstance(hit, dict) and "fetched" in hit:
-        try:
-            age_h = (datetime.now() - datetime.fromisoformat(hit["fetched"])).total_seconds() / 3600
-        except ValueError:
-            age_h = float("inf")
-        if age_h < max_age_h and hit.get("result") is not None:
-            return hit["result"]
-    api_key = os.getenv("VULNERS_API_KEY")
-    if not api_key:
-        print("VULNERS_API_KEY not set; fan-out slide falls back to archive references.")
-        return hit.get("result") if hit else None
-    result = _fetch_audit_cve_api(cve_id, api_key)
-    if result is None:
-        return hit.get("result") if hit else None
-    cache = dict(cache)
-    cache[cve_id] = {"fetched": datetime.now().isoformat(timespec="seconds"), "result": result}
-    try:
-        _write_json_cached(path, cache)
-    except OSError as e:
-        print(f"Could not write {path}: {e}")
-    return result
-
-
-VULNERS_SEARCH_ID_URL = "https://vulners.com/api/v3/search/id/"
-SEARCH_ID_CACHE_BASENAME = "vulners_search_id_cache.json"
-
-
-def cache_fetched_at(basename, key):
-    """When the cached entry ``key`` in DATA_DIR/``basename`` was fetched (a
-    ``datetime``), or ``None``. After a ``fetch_*`` call this dates the data it
-    returned: a fresh fetch rewrote it, a failed one fell back to it."""
-    path = os.path.join(os.path.abspath(os.getenv("DATA_DIR") or os.getcwd()), basename)
-    cache = _read_json_cached(path)
-    try:
-        return datetime.fromisoformat(cache[key]["fetched"])
-    except (ValueError, KeyError, TypeError):
-        return None
-
-
-def fetch_cve_document(cve_id, max_age_h=AUDIT_CACHE_MAX_AGE_H):
-    """The live Vulners document for one CVE (``GET /api/v3/search/id/?id=``),
-    cached in DATA_DIR like ``fetch_audit_cve`` and with the same ``max_age_h``
-    rule. ``None`` without an API key or on failure."""
-    _local_only("Vulners search/id")
-    path = os.path.join(os.path.abspath(os.getenv("DATA_DIR") or os.getcwd()), SEARCH_ID_CACHE_BASENAME)
-    loaded = _read_json_cached(path)
-    cache = loaded if isinstance(loaded, dict) else {}
-    hit = cache.get(cve_id)
-    if hit and isinstance(hit, dict) and "fetched" in hit:
-        try:
-            age_h = (datetime.now() - datetime.fromisoformat(hit["fetched"])).total_seconds() / 3600
-        except ValueError:
-            age_h = float("inf")
-        if age_h < max_age_h and hit.get("result") is not None:
-            return hit["result"]
-    api_key = os.getenv("VULNERS_API_KEY")
-    if not api_key:
-        return hit.get("result") if hit else None
-    try:
-        r = _http_session().get(
-            VULNERS_SEARCH_ID_URL, params={"id": cve_id}, headers={"X-Api-Key": api_key}, timeout=60
-        )
-        r.raise_for_status()
-        result = r.json()["data"]["documents"][cve_id]
-    except (requests.RequestException, ValueError, KeyError, TypeError) as e:
-        print(f"search/id failed for {cve_id}: {e}")
-        return hit.get("result") if hit else None
-    if not isinstance(result, dict):
-        return hit.get("result") if hit else None
-    cache = dict(cache)
-    cache[cve_id] = {"fetched": datetime.now().isoformat(timespec="seconds"), "result": result}
-    try:
-        _write_json_cached(path, cache)
-    except OSError as e:
-        print(f"Could not write {path}: {e}")
-    return result
-
-
-# The fan-out slides' second layer: libraries that depend on the vulnerable
-# one. Vulners' ``vulnersosv`` records name one affected library
-# (``baseAffectedLibrary``: registry, name, a version or a version range) and
-# the packages that pull it in transitively (``transitiveAffectedLibraries``),
-# from a dependency snapshot (``snapshot_date``); they cover maven, pypi, npm
-# and cargo only. Each source advisory (PYSEC, GHSA, Snyk, …) carries its own
-# copy of the same graph, so dependents are counted distinct per registry and
-# name. Asked per CVE through search, never through the ~21 GB archive.
-VULNERS_SEARCH_LUCENE_URL = "https://vulners.com/api/v3/search/lucene/"
-VULNERSOSV_CACHE_BASENAME = "vulners_vulnersosv_cache.json"
-VULNERSOSV_FIELDS = ["id", "cvelist", "href", "snapshot_date", "baseAffectedLibrary", "transitiveAffectedLibraries"]
-VULNERSOSV_MAX_DOCS = 2000      # pages of 100; a CVE with more is cut here and says so
-VULNERSOSV_REGISTRIES = {"pypi": "PyPI", "npm": "npm", "maven": "Maven", "cargo": "crates.io"}
-
-
-def fetch_vulnersosv(cve_id, max_age_h=AUDIT_CACHE_MAX_AGE_H):
-    """The ``vulnersosv`` records naming one CVE (``type:vulnersosv AND
-    cvelist:<id>``), trimmed to ``VULNERSOSV_FIELDS``; cached in DATA_DIR with
-    ``fetch_audit_cve``'s ``max_age_h`` rule. Returns ``{"docs", "total"}``
-    (``total`` as search reports it, which exceeds ``len(docs)`` only past
-    ``VULNERSOSV_MAX_DOCS``), or ``None`` without an API key or on failure."""
-    _local_only("Vulners vulnersosv search")
-    path = os.path.join(os.path.abspath(os.getenv("DATA_DIR") or os.getcwd()), VULNERSOSV_CACHE_BASENAME)
-    loaded = _read_json_cached(path)
-    cache = loaded if isinstance(loaded, dict) else {}
-    hit = cache.get(cve_id)
-    if hit and isinstance(hit, dict) and "fetched" in hit:
-        try:
-            age_h = (datetime.now() - datetime.fromisoformat(hit["fetched"])).total_seconds() / 3600
-        except ValueError:
-            age_h = float("inf")
-        if age_h < max_age_h and hit.get("result") is not None:
-            return hit["result"]
-    api_key = os.getenv("VULNERS_API_KEY")
-    if not api_key:
-        return hit.get("result") if hit else None
-
-    def _fetch_page(skip):
-        r = _http_session().post(
-            VULNERS_SEARCH_LUCENE_URL,
-            json={
-                "query": f"type:vulnersosv AND cvelist:{cve_id}",
-                "skip": skip,
-                "size": 100,
-                "fields": VULNERSOSV_FIELDS,
-            },
-            headers={"X-Api-Key": api_key},
-            timeout=60,
-        )
-        r.raise_for_status()
-        return r.json()["data"]
-
-    docs, total = [], 0
-    try:
-        first = _fetch_page(0)
-        total = int(first["total"])
-        page0 = [h["_source"] for h in first["search"] if isinstance(h.get("_source"), dict)]
-        docs.extend(page0)
-        target = min(total, VULNERSOSV_MAX_DOCS)
-        if page0 and len(docs) < target:
-            skips = list(range(len(docs), target, 100))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(skips))) as ex:
-                for pdata in ex.map(_fetch_page, skips):
-                    page = [h["_source"] for h in pdata["search"] if isinstance(h.get("_source"), dict)]
-                    if not page:
-                        break
-                    docs.extend(page)
-    except (requests.RequestException, ValueError, KeyError, TypeError) as e:
-        print(f"vulnersosv search failed for {cve_id}: {e}")
-        return hit.get("result") if hit else None
-    result = {"docs": docs, "total": total or 0}
-    cache = dict(cache)
-    cache[cve_id] = {"fetched": datetime.now().isoformat(timespec="seconds"), "result": result}
-    try:
-        _write_json_cached(path, cache)
-    except OSError as e:
-        print(f"Could not write {path}: {e}")
-    return result
-
-
-def _library_range(lib):
-    """``"1.0.7 – 1.1.0"``, ``"≥ 2.0"``, ``"0.6.0"``: the versions one
-    ``vulnersosv`` library entry covers."""
-    if lib.get("version"):
-        return str(lib["version"])
-    lo, hi = lib.get("versionStartIncluding"), lib.get("versionEndIncluding") or lib.get("versionEndExcluding")
-    if lo and hi:
-        return f"{lo} – {hi}" if lib.get("versionEndIncluding") else f"{lo} – <{hi}"
-    if hi:
-        return f"≤ {hi}" if lib.get("versionEndIncluding") else f"< {hi}"
-    return f"≥ {lo}" if lo else "any"
-
-
-def library_dependents(result):
-    """The second layer, from a ``fetch_vulnersosv`` result: per affected
-    library, the distinct packages that depend on it.
-
-    Returns ``(rows, totals)``: ``rows`` sorted by dependents, each
-    ``{"registry", "name", "ranges": [affected versions], "span": their
-    envelope as text, "dependents": n, "advisories": n}``; ``totals`` = ``{"libraries", "dependents" (distinct
-    across libraries), "registries": {registry: dependents}, "snapshot",
-    "truncated"}``. ``([], None)`` when there are no records."""
-    docs = (result or {}).get("docs") or []
-    per, everyone, snapshots = {}, set(), set()
-    for d in docs:
-        base = d.get("baseAffectedLibrary") or {}
-        if not base.get("name"):
-            continue
-        key = (str(base.get("registry") or "?").lower(), base["name"])
-        row = per.setdefault(key, {"ranges": set(), "versions": set(), "dependents": set(), "advisories": set()})
-        row["ranges"].add(_library_range(base))
-        row["versions"].update(v for v in (base.get("version"), base.get("versionStartIncluding"),
-                                           base.get("versionEndIncluding"), base.get("versionEndExcluding"))
-                               if v and _version_tuple(v) is not None)
-        row["advisories"].add(d.get("href") or d.get("id"))
-        for lib in d.get("transitiveAffectedLibraries") or []:
-            if isinstance(lib, dict) and lib.get("name"):
-                dep = (str(lib.get("registry") or key[0]).lower(), lib["name"])
-                if dep != key:
-                    row["dependents"].add(dep)
-                    everyone.add(dep)
-        if d.get("snapshot_date"):
-            snapshots.add(d["snapshot_date"])
-    if not per:
-        return [], None
-    def span(r):
-        # The advisories' ranges overlap (one per source), so the slide shows
-        # their envelope: lowest to highest version any of them names.
-        vs = sorted(r["versions"], key=_version_tuple)
-        if not vs or len(r["ranges"]) == 1:
-            return next(iter(r["ranges"])) if len(r["ranges"]) == 1 else "any"
-        return vs[0] if vs[0] == vs[-1] else f"{vs[0]} – {vs[-1]}"
-
-    rows = [{"registry": reg, "name": name, "ranges": sorted(r["ranges"]), "span": span(r),
-             "dependents": len(r["dependents"]), "advisories": len(r["advisories"])}
-            for (reg, name), r in per.items()]
-    rows.sort(key=lambda r: (-r["dependents"], r["registry"], r["name"]))
-    registries = collections.Counter(reg for reg, _ in everyone)
-    totals = {"libraries": len(rows), "dependents": len(everyone), "registries": dict(registries),
-              "snapshot": max(snapshots) if snapshots else None,
-              "truncated": (result.get("total") or 0) > len(docs)}
-    return rows, totals
-
-
-# What the dependents' *current* releases do about the vulnerable library, for
-# the library-dependents slide. The vulnersosv graph says which versions of
-# each dependent admit an affected version and nothing else — no edge, no
-# depth, no date — so the rest comes from PyPI's own metadata for each
-# package: its latest release, that release's ``requires_dist``, and the
-# release history. PyPI only (the slide is skipped for other registries).
-PYPI_JSON_URL = "https://pypi.org/pypi/{}/json"
-PYPI_CACHE_BASENAME = "pypi_project_cache.json"
-# state -> label on the slide, in the order the bar stacks them
-LIBDEPS_STATES = {
-    "pinned": "current release pins an affected version itself",
-    "held": "current release held by another package's pin",
-    "admits": "current release admits a fixed build",
-    "left_after": "left the affected range after the fix",
-    "left_before": "left the affected range before the fix",
-    "unknown": "current release in range, route not in the metadata",
-}
-
-
-def fetch_pypi_projects(names, max_age_h=AUDIT_CACHE_MAX_AGE_H):
-    """PyPI's JSON for each of ``names``, trimmed to ``{"latest", "requires_dist",
-    "releases": {version: [first upload day, yanked]}}``; one DATA_DIR cache with
-    ``fetch_audit_cve``'s ``max_age_h`` rule per project. A project PyPI does
-    not answer for is left out."""
-    _local_only("PyPI project metadata")
-    path = os.path.join(os.path.abspath(os.getenv("DATA_DIR") or os.getcwd()), PYPI_CACHE_BASENAME)
-    loaded = _read_json_cached(path)
-    cache = dict(loaded) if isinstance(loaded, dict) else {}
-
-    def fresh(hit):
-        try:
-            return (datetime.now() - datetime.fromisoformat(hit["fetched"])).total_seconds() / 3600 < max_age_h
-        except (KeyError, TypeError, ValueError):
-            return False
-
-    def get(name):
-        try:
-            r = _http_session().get(PYPI_JSON_URL.format(name), timeout=30)
-            r.raise_for_status()
-            j = r.json()
-            releases = {v: [min(f["upload_time_iso_8601"] for f in files)[:10], all(f.get("yanked") for f in files)]
-                        for v, files in j["releases"].items() if files}
-            return name, {"latest": j["info"]["version"], "requires_dist": j["info"].get("requires_dist") or [],
-                          "releases": releases}
-        except (requests.RequestException, ValueError, KeyError, TypeError) as e:
-            print(f"PyPI metadata failed for {name}: {e}")
-            return name, None
-
-    todo = [n for n in names if not (isinstance(cache.get(n), dict) and fresh(cache[n]))]
-    if todo:
-        with concurrent.futures.ThreadPoolExecutor(16) as ex:
-            for name, result in ex.map(get, todo):
-                if result is not None:
-                    cache[name] = {"fetched": datetime.now().isoformat(timespec="seconds"), "result": result}
-        try:
-            _write_json_cached(path, cache)
-        except OSError as e:
-            print(f"Could not write {path}: {e}")
-    return {n: cache[n]["result"] for n in names if isinstance(cache.get(n), dict) and cache[n].get("result")}
-
-
-def library_dependents_status(result, projects=None):
-    """Each dependent in a ``fetch_vulnersosv`` result, classified by what its
-    current PyPI release does (``LIBDEPS_STATES``).
-
-    A version of a package is *affected* when the graph lists it (the base
-    library's own ranges for the base library). A requirement is judged by the
-    release a fresh resolve picks under it — the highest it admits — so
-    ``Brotli>=1.0,<=1.2.0`` holds even though 1.0.0–1.0.6 sit outside the
-    affected range. The current release ``L`` of a dependent the graph still
-    lists is ``pinned`` when such a pick on a base library is affected,
-    ``held`` when that is true of a requirement on another listed dependent
-    instead (a dependent whose current release is itself ``admits`` does not
-    hold), ``admits`` when every pick is clear (a fresh resolve gets a fixed
-    build; anything locked or built earlier keeps the old one), and
-    ``unknown`` when ``L`` names none of them. A dependent
-    whose current release is outside its listed range ``left_after`` or
-    ``left_before`` the fix, by the day its first release past the range was
-    uploaded against the day the base library's fix was. ``projects`` is
-    ``fetch_pypi_projects``' result (fetched here when omitted).
-
-    Returns ``(rows, info)`` — rows ``{"name", "latest", "uploaded", "state",
-    "spec", "via", "root", "left_on"}`` (``root``: the package whose own pin
-    holds a ``pinned``/``held`` one), info ``{"base": {name: {"fixed",
-    "fixed_on"}}, "snapshot", "fetched"}`` — or ``([], None)`` when the result
-    is not all PyPI or PyPI did not answer."""
-    from packaging.requirements import InvalidRequirement, Requirement
-    from packaging.utils import canonicalize_name
-    from packaging.version import InvalidVersion, Version
-
-    def ver(v):
-        try:
-            return Version(str(v))
-        except InvalidVersion:
-            return None
-
-    def span(lib):
-        if lib.get("version"):
-            v = ver(lib["version"])
-            return (v, v, True)
-        return (ver(lib.get("versionStartIncluding")) if lib.get("versionStartIncluding") else None,
-                ver(lib.get("versionEndIncluding") or lib.get("versionEndExcluding")),
-                bool(lib.get("versionEndIncluding")))
-
-    docs = (result or {}).get("docs") or []
-    ranges, base_names, snapshots = collections.defaultdict(list), set(), set()
-    for d in docs:
-        base = d.get("baseAffectedLibrary") or {}
-        if not base.get("name"):
-            continue
-        if str(base.get("registry") or "").lower() != "pypi":
-            return [], None
-        b = canonicalize_name(base["name"])
-        base_names.add(b)
-        ranges[b].append(span(base))
-        for lib in d.get("transitiveAffectedLibraries") or []:
-            if isinstance(lib, dict) and lib.get("name"):
-                ranges[canonicalize_name(lib["name"])].append(span(lib))
-        if d.get("snapshot_date"):
-            snapshots.add(d["snapshot_date"])
-    if not base_names:
-        return [], None
-    if projects is None:
-        projects = fetch_pypi_projects(sorted(ranges))
-    projects = {canonicalize_name(k): v for k, v in (projects or {}).items()}
-    if not projects:
-        return [], None
-
-    def affected(name, v):
-        for lo, hi, incl in ranges[name]:
-            if v is None or hi is None:
-                continue
-            if (lo is None or v >= lo) and (v <= hi if incl else v < hi):
-                return True
-        return False
-
-    def releases(name):
-        out = []
-        for v, (day, yanked) in (projects.get(name) or {}).get("releases", {}).items():
-            pv = ver(v)
-            if pv is not None and not yanked:
-                out.append((pv, day))
-        return sorted(out)
-
-    def ends(name):
-        return max((hi for _, hi, _ in ranges[name] if hi is not None), default=None)
-
-    # The fix: the base library's first release past every affected range.
-    base_info = {}
-    for b in base_names:
-        top = ends(b)
-        after = [(v, day) for v, day in releases(b) if not v.is_prerelease and top is not None and v > top
-                 and not affected(b, v)]
-        base_info[b] = {"fixed": str(after[0][0]) if after else None, "fixed_on": after[0][1] if after else None}
-    fix_day = min((i["fixed_on"] for i in base_info.values() if i["fixed_on"]), default=None)
-
-    def best(name, spec):
-        """The release a fresh resolve picks under ``spec``: the highest it
-        admits (pre-releases only when it admits nothing else)."""
-        vs = [v for v, _ in releases(name) if spec.contains(v, prereleases=True)]
-        final = [v for v in vs if not v.is_prerelease]
-        return max(final or vs, default=None)
-
-    by_name, busy = {}, set()
-
-    def clear(name, spec):
-        """Does a fresh resolve of ``spec`` get a release of ``name`` that is
-        clear of the base library — one the graph does not list, or (for a
-        dependent) its current release when that one admits a fixed build?"""
-        v = best(name, spec)
-        if v is None or not affected(name, v):
-            return True
-        if name in base_names or name not in projects:
-            return False
-        row = classify(name)
-        return row is not None and row["state"] == "admits" and ver(row["latest"]) == v
-
-    def classify(name):
-        if name in by_name or name in busy:
-            return by_name.get(name)
-        p = projects.get(name)
-        if not p:
-            return None
-        busy.add(name)
-        latest = ver(p["latest"])
-        uploaded = (p["releases"].get(p["latest"]) or [None])[0]
-        row = {"name": name, "latest": p["latest"], "uploaded": uploaded, "state": None, "spec": "",
-               "via": None, "root": None, "left_on": None}
-        if not affected(name, latest):
-            top = ends(name)
-            past = [day for v, day in releases(name) if top is not None and v > top and not affected(name, v)]
-            row["left_on"] = past[0] if past else uploaded
-            row["state"] = "left_after" if fix_day and row["left_on"] and row["left_on"] >= fix_day else "left_before"
-        else:
-            reqs = []
-            for s in p["requires_dist"]:
-                try:
-                    r = Requirement(s)
-                except InvalidRequirement:
-                    continue
-                if canonicalize_name(r.name) in ranges and canonicalize_name(r.name) != name:
-                    reqs.append(r)
-            direct = [r for r in reqs if canonicalize_name(r.name) in base_names]
-            hubs = [r for r in reqs if r not in direct]
-            blocked_direct = [r for r in direct if not clear(canonicalize_name(r.name), r.specifier)]
-            blocked_hub = [r for r in hubs if not clear(canonicalize_name(r.name), r.specifier)]
-            if blocked_direct:
-                row["state"], row["spec"] = "pinned", str(blocked_direct[0]).split(";")[0]
-            elif blocked_hub:
-                row["state"], row["via"] = "held", canonicalize_name(blocked_hub[0].name)
-                row["spec"] = str(blocked_hub[0]).split(";")[0]
-            elif reqs:
-                row["state"], row["spec"] = "admits", str((direct or reqs)[0]).split(";")[0]
-            else:
-                row["state"] = "unknown"
-        busy.discard(name)
-        by_name[name] = row
-        return row
-
-    rows = [r for r in (classify(n) for n in sorted(n for n in ranges if n not in base_names)) if r]
-
-    def root(row, seen=()):
-        # Up the chain of holding packages to the one that pins the base
-        # library itself — or to a hub that has since left the range, when
-        # what holds the row is its pin on an older release of that hub.
-        if row["state"] == "pinned":
-            return row["name"]
-        hub = by_name.get(row["via"])
-        if hub is None or hub["state"] not in ("pinned", "held") or hub["name"] in seen:
-            return row["via"]
-        return root(hub, seen + (row["name"],))
-
-    for row in rows:
-        if row["state"] in ("pinned", "held"):
-            row["root"] = root(row)
-    fetched = [cache_fetched_at(PYPI_CACHE_BASENAME, n) for n in ranges]
-    info = {"base": base_info, "fix_day": fix_day, "snapshot": max(snapshots) if snapshots else None,
-            "fetched": min((t for t in fetched if t), default=None)}
-    return rows, info
-
-
-def nvd_cpe_matches(doc):
-    """NVD's vulnerable ``cpeMatch`` entries (``criteria``, ``versionStartIncluding``,
-    ``versionEndExcluding``, …) from a Vulners CVE document's
-    ``cpeConfigurations.nvdCpeConfiguration``."""
-    configs = ((doc or {}).get("cpeConfigurations") or {}).get("nvdCpeConfiguration") or []
-    return [c for conf in configs for node in conf.get("nodes") or [] for c in node.get("cpeMatch") or []
-            if isinstance(c, dict) and c.get("vulnerable")]
-
-
-def _version_tuple(text):
-    """Leading dotted number of a version string (epoch dropped), padded to three parts."""
-    mv = re.match(r"(?:\d+:)?(\d+(?:\.\d+)*)", text or "")
-    if not mv:
-        return None
-    parts = [int(x) for x in mv.group(1).split(".")]
-    return tuple(parts + [0] * (3 - len(parts)))
-
-
-def _audit_distro_pairs(distro):
-    """Expand an ``audit/cve`` ``distro`` array into ``(family, release)`` pairs.
-
-    ``affectedPackages`` entries frequently span multiple releases or sibling
-    distro families in one list (e.g. ``["opensuse-leap", "opensuse-leap-16.0",
-    "sles", "sles-16.0", "sles-sap", "sles-sap-16.0"]`` or ``["alpine",
-    "alpine-3.23", "alpine-3.24"]``). Taking only ``distro[0]`` and
-    ``distro[1]`` silently drops every other family and release in the list.
-    """
-    toks = [t for t in (distro or []) if t]
-    if not toks:
-        return []
-    # A token is a family if it is a known family or serves as a ``<fam>-``
-    # prefix for another token in the same list.
-    families = []
-    fam_set = set()
-    for t in toks:
-        if t in FANOUT_PRODUCTS or any(other != t and other.startswith(t + "-") for other in toks):
-            if t not in fam_set:
-                families.append(t)
-                fam_set.add(t)
-    rels_by_fam = collections.defaultdict(list)
-    for t in toks:
-        if t in fam_set:
-            continue
-        # Longest matching family prefix wins (e.g. ``sles-sap-16.0`` -> ``sles-sap``, not ``sles``).
-        matches = [f for f in families if t.startswith(f + "-")]
-        if matches:
-            rels_by_fam[max(matches, key=len)].append(t)
-        else:
-            families.append(t)
-            fam_set.add(t)
-    pairs = []
-    for f in families:
-        if rels_by_fam[f]:
-            for r in rels_by_fam[f]:
-                pairs.append((f, r))
-        else:
-            pairs.append((f, f))
-    return pairs
-
-
-def fanout_cpe_mismatch(audit_result, cpe_matches):
-    """The fixed downstream builds of the CPE's own product that NVD's version
-    ranges still match as vulnerable — fixes backported onto an older upstream
-    version. Only packages named after the CPE product (``php``, ``php8.4``,
-    ``php-8.2``, ``php82``, …) with a ``<fixed`` range are compared.
-
-    Returns ``{"product", "ranges": [(start or None, end)], "builds": n,
-    "matched": [{"family", "release", "package", "fixed"}]}``, or ``None``
-    when there is nothing to compare."""
-    ranges, products = [], set()
-    for c in cpe_matches or []:
-        parts = str(c.get("criteria") or "").split(":")
-        end = _version_tuple(c.get("versionEndExcluding"))
-        if len(parts) < 5 or end is None:
-            continue
-        products.add(parts[4])
-        ranges.append((c.get("versionStartIncluding"), c["versionEndExcluding"]))
-    if len(products) != 1 or not audit_result:
-        return None
-    product = products.pop()
-
-    def in_nvd_range(v):
-        return any((start is None or _version_tuple(start) <= v) and v < _version_tuple(end)
-                   for start, end in ranges)
-
-    builds, matched = set(), []
-    for p in audit_result.get("affectedPackages") or []:
-        name = str(p.get("name") or "").lstrip("*")
-        rng = str(p.get("range") or "").strip()
-        if (not name or re.sub(r"[-_.]?\d[\d.]*$", "", name.lower()) != product
-                or not rng.startswith("<") or rng.startswith("<=") or rng == "<0"):
-            continue
-        pairs = _audit_distro_pairs(p.get("distro"))
-        if not pairs:
-            reg = p.get("registry") or "?"
-            pairs = [(reg, reg)]
-        fixed = re.sub(r"^\d+:", "", rng[1:])
-        v = _version_tuple(fixed)
-        if v is None:
-            continue
-        for family, release in pairs:
-            if (family, release, name, fixed) in builds:
-                continue
-            builds.add((family, release, name, fixed))
-            if in_nvd_range(v):
-                matched.append({"family": family, "release": release, "package": name, "fixed": fixed})
-    return {"product": product, "ranges": ranges, "builds": len(builds), "matched": matched}
-
-
-def fanout_packages(audit_result):
-    """Downstream package updates per product, from an ``audit/cve`` result.
-
-    One update = one package name on one product release; the same package
-    listed under two advisories (a vendor's own id and OSV's mirror, or a
-    ``*source`` entry from DEBIANCVE alongside its unprefixed OSV mirror) is
-    one update. Only entries that name a fixed version count (``_audit_is_fix``):
-    ``affectedPackages`` also carries OSV's enumerated affected builds (``=x``),
-    Chainguard/Wolfi's not-affected sentinel (``<0``), and releases with no fix
-    yet (``<=x``, a bare ``>=x``), which are not rebuilds. Returns ``(rows,
-    totals)``: ``rows`` sorted by updates, each ``{"product", "updates",
-    "releases", "advisories", "packages": [base names by frequency]}``;
-    ``totals`` = ``{"updates", "products", "releases", "advisories"}``.
-    """
-    per = {}
-    all_releases, all_advisories, all_updates = set(), set(), set()
-    for p in (audit_result or {}).get("affectedPackages") or []:
-        if not isinstance(p, dict) or not p.get("name") or not _audit_is_fix(p.get("range")):
-            continue
-        pkg_name = str(p["name"]).lstrip("*")
-        if not pkg_name:
-            continue
-        pairs = _audit_distro_pairs(p.get("distro"))
-        if not pairs:
-            pairs = [(None, p.get("registry") or "?")]
-        adv = _fanout_route_advisory(p.get("id"))
-        base_pkg = _PKG_VARIANT_SUFFIX.sub("", pkg_name)
-        for family, release in pairs:
-            if family:
-                product = FANOUT_PRODUCTS.get(family, family)
-            else:
-                product = FANOUT_REGISTRIES.get(p.get("registry"), f"{p.get('registry') or 'other'} packages")
-            row = per.setdefault(product, {"updates": set(), "releases": set(), "advisories": set(),
-                                           "packages": collections.Counter()})
-            update = (release, pkg_name)
-            if update not in row["updates"]:
-                row["updates"].add(update)
-                row["packages"][base_pkg] += 1
-            row["releases"].add(release)
-            row["advisories"].add(adv)
-            all_updates.add((product,) + update)
-            all_releases.add((product, release))
-            all_advisories.add(adv)
-    # Vendor advisories reach audit/cve only as ``affectedCpe`` configurations.
-    # A vendor's own products count one update per product line × fixed
-    # version (``versionEndExcluding``; an entry naming no fixed version is not
-    # a fix, as above). Microsoft's Azure Linux / CBL-Mariner CPEs are distro
-    # packages and join an Azure Linux package row instead — unless
-    # ``affectedPackages`` already gave one, so nothing counts twice.
-    distro_rows = set(per)
-    ms_distro_re = re.compile(r"(" + "|".join(_FANOUT_MS_DISTRO) + r")_(.+?)(?:_\d[\w.+~-]*)?$")
-    for adv in (audit_result or {}).get("affectedCpe") or []:
-        vendor = FANOUT_VENDOR_ADVISORIES.get((adv or {}).get("type"))
-        if not vendor:
-            continue
-        configs = (adv.get("cpeConfigurations") or {}).get("vulnersCpeConfiguration") or []
-        for match in (c for conf in configs for node in conf.get("nodes") or [] for c in node.get("cpeMatch") or []):
-            fixed = match.get("versionEndExcluding")
-            parts = str(match.get("criteria") or "").split(":")
-            if not match.get("vulnerable") or not fixed or len(parts) < 5:
-                continue
-            name = parts[4]
-            mdist = ms_distro_re.match(name) if adv["type"] == "mscve" else None
-            if mdist:
-                family, release = _FANOUT_MS_DISTRO[mdist.group(1)]
-                product = FANOUT_PRODUCTS[family]
-                if product in distro_rows:
-                    continue
-                pkg, update, kind = mdist.group(2), (release, mdist.group(2)), "package"
-            else:
-                line = _fanout_vendor_product(name)
-                product, release, pkg, update, kind = vendor, line, re.sub(r"\s+\d.*$", "", line) or line, \
-                    (line, fixed), "vendor"
-            row = per.setdefault(product, {"updates": set(), "releases": set(), "advisories": set(),
-                                           "packages": collections.Counter(), "kind": kind})
-            if update not in row["updates"]:
-                row["updates"].add(update)
-                row["packages"][pkg] += 1
-            row["releases"].add(release)
-            row["advisories"].add(adv["id"])
-            all_updates.add((product,) + update)
-            all_releases.add((product, release))
-            all_advisories.add(adv["id"])
-    rows = [{
-        "product": product, "updates": len(r["updates"]), "releases": len(r["releases"]),
-        "advisories": len(r["advisories"]), "kind": r.get("kind", "package"),
-        # Ties broken by shorter name, then alphabetically: keeps canonical names
-        # (``dotnet10``, ``brotli``) ahead of verbose subpackages and stays deterministic.
-        "packages": [n for n, _ in sorted(r["packages"].items(), key=lambda kv: (-kv[1], len(kv[0]), kv[0]))],
-    } for product, r in per.items()]
-    rows.sort(key=lambda r: (-r["updates"], r["product"]))
-    totals = {"updates": len(all_updates), "products": len(rows), "releases": len(all_releases),
-              "advisories": len(all_advisories),
-              "vendor_updates": sum(r["updates"] for r in rows if r["kind"] == "vendor")}
-    return rows, totals
-
-
-# ``affectedCpe`` document type -> vendor, for the vendors whose advisories
-# list fixed versions of their own products. Upstream projects and
-# aggregators (cve, github, pypa, snyk, mend, veracode, openssl, curl, nginx)
-# restate the upstream fix, and Red Hat is already in ``affectedPackages``.
-FANOUT_VENDOR_ADVISORIES = {
-    "mscve": "Microsoft", "paloalto": "Palo Alto Networks", "f5": "F5", "broadcom": "Broadcom",
-    "ibm": "IBM", "hpe": "HPE", "cisco": "Cisco", "fortinet": "Fortinet", "juniper": "Juniper",
-    "citrix": "Citrix", "vmware": "VMware", "siemens": "Siemens", "sap": "SAP",
-    "sick": "SICK", "elastic": "Elastic",
-}
-_FANOUT_MS_DISTRO = {
-    "azl3": ("azurelinux", "azurelinux-3.0"),
-    "azl4": ("azurelinux", "azurelinux-4.0"),
-    "cbl2": ("azurelinux", "cbl-mariner-2.0"),
-}
-_FANOUT_VENDOR_WORDS = {".net": ".NET", "powershell": "PowerShell", "visual": "Visual", "studio": "Studio",
-                        "pan-os": "PAN-OS", "microsoft": ""}
-
-
-def _fanout_vendor_product(cpe_product):
-    """A product line as a vendor advisory names it in its CPE, readable and
-    with Microsoft's per-OS/per-arch splits folded: ``.net_10.0_installed_on_linux``
-    -> ``.NET 10.0``, ``windows_11_26h2_for_arm64-based_systems`` -> ``windows 11 26h2``,
-    ``microsoft_visual_studio_2026_version_18.11`` -> ``Visual Studio 2026 18.11``."""
-    cleaned = cpe_product.replace("\\", "")
-    cleaned = re.sub(r"(_installed_on_.*|_for_(?:arm64|x64|x86)-based_systems)$", "", cleaned)
-    words = cleaned.replace("_version_", "_").split("_")
-    out = [_FANOUT_VENDOR_WORDS.get(w, w) for w in words]
-    return " ".join(w for w in out if w)
-
-
-def _audit_is_fix(rng):
-    """True when an ``affectedPackages`` range names a fixed version: a strict
-    upper bound (``<x``, ``>=a,<b``, FreeBSD's ``<x,epoch``). ``=x`` is one
-    affected build; ``<=x`` and a bare ``>=x`` mean no fixed version yet; a
-    bare ``<0`` is Chainguard/Wolfi's OSV encoding for not-affected."""
-    return any(
-        (s := part.strip()).startswith("<") and not s.startswith("<=") and s != "<0"
-        for part in str(rng or "").split(",")
-    )
-
-
-def _fanout_route_advisory(adv_id):
-    """Canonical advisory id for an ``affectedPackages`` entry: OSV mirrors and
-    Red Hat's per-CVE suffixes collapse onto the vendor's own id."""
-    rid = str(adv_id or "").upper()
-    rid = rid[4:] if rid.startswith("OSV:") else rid
-    mr = _FANOUT_RHSA.match(rid)
-    if mr:
-        return mr.group(1)
-    rid = re.sub(r"^DEBIAN:", "", rid)
-    rid = re.sub(r":[0-9A-F]{5}$", "", rid)
-    return rid
-
-
 # ── Fix status: one CVE, which affected releases have the fix ────────────────
 # The fan-out slide counts rebuilt packages; this one asks the question after
 # it — of the releases each vendor lists as affected, which have shipped a fix.
@@ -1668,20 +772,6 @@ FIXSTATUS_EXTRA = [dict(
 )]
 
 
-def fanout_breakdown(references):
-    """Distinct downstream records per issuer for one CVE's
-    ``enchantments.dependencies.references``. Returns ``{issuer: set(ids)}``."""
-    groups = collections.defaultdict(set)
-    for ref in references if isinstance(references, list) else ():
-        if not isinstance(ref, dict):
-            continue
-        for rid in ref.get("idList") or []:
-            routed = _fanout_route(ref.get("type"), rid)
-            if routed:
-                groups[routed[0]].add(routed[1])
-    return dict(groups)
-
-
 # ── Exploitation signals vs publication volume ───────────────────────────────
 # CISA KEV additions by ``dateAdded`` are set against the monthly publication
 # count; the catalog is fetched the way cve_epss_comparison.py does it, once a
@@ -1708,96 +798,6 @@ EXPLOIT_TRENDS_MONTHS_SHORT = 24
 # The window of the local-only published-month copy
 # (``*_exploitation_trends_published.png``): the last year.
 EXPLOIT_TRENDS_MONTHS_PUBLISHED = 12
-KEV_CATALOG_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-KEV_CATALOG_BASENAME = "known_exploited_vulnerabilities.json"
-
-
-def download_cisa_kev(data_dir=None):
-    """Path to today's copy of the CISA KEV catalog in ``data_dir`` (DATA_DIR by
-    default); re-downloaded once a day, else the local copy is kept. ``None``
-    when neither a download nor a local copy is available."""
-    import urllib.error
-    import urllib.request
-
-    data_dir = os.path.abspath(data_dir or os.getenv("DATA_DIR") or os.getcwd())
-    target_path = os.path.join(data_dir, KEV_CATALOG_BASENAME)
-    if os.path.exists(target_path):
-        if datetime.fromtimestamp(os.path.getmtime(target_path)).date() == datetime.now().date():
-            return target_path
-    print(f"Downloading CISA KEV catalog from: {KEV_CATALOG_URL}")
-    try:
-        req = urllib.request.Request(
-            KEV_CATALOG_URL, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-        )
-        with urllib.request.urlopen(req, timeout=15) as response:
-            payload = response.read()
-        os.makedirs(data_dir, exist_ok=True)
-        with open(target_path, "wb") as out_file:
-            out_file.write(payload)
-        return target_path
-    except Exception as e:  # noqa: BLE001 - any failure falls back to the local copy
-        print(f"Failed to download CISA KEV catalog: {e}")
-        return target_path if os.path.exists(target_path) else None
-
-
-def load_cisa_kev_cves(data_dir=None):
-    """The set of CVE ids in the CISA KEV catalog (upper-cased), or an empty set
-    when the catalog is unavailable. Ported from cve_epss_comparison.py."""
-    path = download_cisa_kev(data_dir)
-    if not path:
-        return set()
-    data = _read_json_cached(path)
-    if not isinstance(data, dict):
-        print(f"Could not read KEV catalog {path}")
-        return set()
-    return {str(v.get("cveID")).upper().strip() for v in data.get("vulnerabilities", []) if v.get("cveID")}
-
-
-def kev_additions_by_month(data_dir=None, through=None):
-    """``{"YYYY-MM": additions}`` from the CISA KEV catalog's ``dateAdded``, plus
-    the catalog's release date; ``({}, None)`` when the catalog is unavailable.
-    When ``through`` (``"YYYY-MM-DD"``) is given, entries added after that day
-    are excluded so KEV counts match the archive anchor."""
-    path = download_cisa_kev(data_dir)
-    if not path:
-        return {}, None
-    data = _read_json_cached(path)
-    if not isinstance(data, dict):
-        print(f"Could not read KEV catalog {path}")
-        return {}, None
-    counts = collections.Counter()
-    cutoff = through[:10] if through else None
-    for vuln in data.get("vulnerabilities", []):
-        added = str(vuln.get("dateAdded") or "")
-        if len(added) >= 7:
-            if cutoff and len(added) >= 10 and added[:10] > cutoff:
-                continue
-            counts[added[:7]] += 1
-    return dict(counts), (data.get("dateReleased") or "")[:10] or None
-
-
-def _months_between(first, last):
-    """Month-start dates from ``first`` ("YYYY-MM") to ``last`` inclusive."""
-    cur = datetime.strptime(first, "%Y-%m").date()
-    end = datetime.strptime(last, "%Y-%m").date()
-    out = []
-    while cur <= end:
-        out.append(cur)
-        cur = (cur + timedelta(days=32)).replace(day=1)
-    return out
-
-
-def wild_exploited_by_month(wild_first_seen, anchor_date):
-    """``{"YYYY-MM": CVEs}`` from the archive pass's ``wild_first_seen`` (day →
-    CVEs first flagged wildExploited that day), days after the anchor dropped.
-    Shaped like ``kev_additions_by_month``'s counts, so it can stand in for them."""
-    counts = collections.Counter()
-    for day, n in (wild_first_seen or {}).items():
-        if day <= anchor_date[:10]:
-            counts[day[:7]] += n
-    return dict(counts)
-
-
 def _prep_exploitation(stats, anchor_date, anchor_month_complete=False, exploited=None,
                        months_back=None):
     """Complete months from ``EXPLOIT_START_MONTH`` (or the last
@@ -1859,36 +859,6 @@ def _prep_exploitation(stats, anchor_date, anchor_month_complete=False, exploite
         "first_lbl": months[0].strftime("%b %Y"), "last_lbl": months[-1].strftime("%b %Y"),
     }
 
-
-
-def robust_log_trend(values):
-    """A steady-growth trend for a noisy monthly count, robust to its spikes.
-
-    Fits ``log(count) = a + b·month`` by Theil–Sen (the median of every
-    pairwise slope, then the median intercept), so a few outlying months cannot
-    tilt it the way they tilt least squares — or stretch it the way they stretch
-    a min–max band. The band is the trend × exp(±2σ), σ being the residuals'
-    MAD scaled to a standard deviation; a month outside it is an outlier.
-    Returns ``None`` for fewer than six months or any month at zero.
-    """
-    y = np.asarray(values, dtype=float)
-    if len(y) < 6 or (y <= 0).any():
-        return None
-    t = np.arange(len(y), dtype=float)
-    ly = np.log(y)
-    i, j = np.triu_indices(len(y), k=1)
-    b = float(np.median((ly[j] - ly[i]) / (j - i)))
-    a = float(np.median(ly - b * t))
-    resid = ly - (a + b * t)
-    sigma = float(1.4826 * np.median(np.abs(resid - np.median(resid))))
-    fit = np.exp(a + b * t)
-    lo, hi = fit * np.exp(-2 * sigma), fit * np.exp(2 * sigma)
-    return {
-        "fit": fit.tolist(), "lo": lo.tolist(), "hi": hi.tolist(),
-        "annual": float(np.exp(12 * b)),          # growth multiple per year
-        "sigma": sigma,
-        "outliers": [k for k in range(len(y)) if not lo[k] <= y[k] <= hi[k]],
-    }
 
 
 def _place_clear(txt, candidates, lines, pad_px=2, inside=None):
@@ -2775,652 +1745,6 @@ def plot_exploitation_trends_indexed(stats, anchor_date, anchor_month_complete=F
     plt.close()
     saved_files_log.append(f"Saved indexed exploitation-trends chart to {os.path.abspath(output_filename)}")
 
-# ── The CNA roster: how many CNAs exist at all ───────────────────────────────
-# The denominator of the active-CNA chart. cve.org's "List of Partners" page is
-# a client-side app with no API of its own — the table it renders is this file
-# in the CVE Program's own website repo, which is where the program commits
-# every onboarding (a handful of entries a month, several commits a month), so
-# reading it is reading the published list itself rather than scraping a page.
-# Fetched once a day into DATA_DIR the way the KEV catalog is, with the local
-# copy as the fallback: a failed fetch costs the chart its roster line and
-# nothing else.
-CNA_LIST_REPO = "CVEProject/cve-website"
-CNA_LIST_BRANCH = "dev"
-CNA_LIST_PATH = "src/assets/data/CNAsList.json"
-CNA_LIST_GIT_URL = f"https://github.com/{CNA_LIST_REPO}.git"
-CNA_LIST_URL = (
-    f"https://raw.githubusercontent.com/{CNA_LIST_REPO}/{CNA_LIST_BRANCH}/{CNA_LIST_PATH}"
-)
-CNA_LIST_COMMITS_URL = (
-    f"https://api.github.com/repos/{CNA_LIST_REPO}/commits"
-)
-CNA_LIST_BASENAME = "cve_org_cna_list.json"
-CNA_LIST_HISTORY_BASENAME = "cve_org_cna_roster_history.json"
-_CNA_HISTORY_SOURCE = f"{CNA_LIST_REPO}@{CNA_LIST_BRANCH}:{CNA_LIST_PATH}"
-# Roles that assign CVE IDs. The list also carries roles that do not — Root,
-# Top-Level Root, Secretariat, ADP — held by organisations that are counted here
-# only when they also hold one of these (MITRE and CISA-ICS are CNA-LRs, and the
-# CNA of last resort publishes like any other CNA; CISA's ADP entry enriches
-# other CNAs' records and assigns nothing, so it is not counted).
-CNA_ASSIGNING_ROLES = ("CNA", "CNA-LR")
-_cna_roster_cache = {}
-_cna_history_attempted = set()
-_CNA_DOWNLOAD_LOCK = threading.Lock()
-_CNA_HISTORY_LOCK = threading.Lock()
-
-
-def _extract_assigning_cna_members(data):
-    """Extract ``(members, roles)`` from a parsed ``CNAsList.json`` array.
-
-    ``members`` maps each assigning partner's ``shortName`` to
-    ``[cnaID, organizationName]``. Keyed by ``shortName`` (not ``cnaID``,
-    because cve.org has occasionally issued duplicate ``cnaID`` values), while
-    retaining ``cnaID`` so month-over-month diffs can distinguish rebrands from
-    newly onboarded CNAs.
-    """
-    roles = collections.Counter()
-    members = {}
-    for record in data:
-        if not isinstance(record, dict):
-            continue
-        cna = record.get("CNA") or {}
-        held = {r.get("role") for r in (cna.get("roles") or []) if isinstance(r, dict)}
-        roles.update(r for r in held if r)
-        sn = record.get("shortName")
-        if held & set(CNA_ASSIGNING_ROLES) and sn:
-            members[sn] = [record.get("cnaID") or "", record.get("organizationName") or ""]
-    return members, dict(roles)
-
-
-def _count_assigning_cnas(data):
-    """Count assigning partners and role breakdown from a parsed CNAsList.json array."""
-    members, roles = _extract_assigning_cna_members(data)
-    return set(members), roles
-
-
-def download_cna_list(data_dir=None):
-    """Path to today's copy of the cve.org partner list in ``data_dir``
-    (DATA_DIR by default); re-downloaded once a day, else the local copy is
-    kept. ``None`` when neither a download nor a local copy is available."""
-    import urllib.request
-
-    data_dir = os.path.abspath(data_dir or os.getenv("DATA_DIR") or os.getcwd())
-    target_path = os.path.join(data_dir, CNA_LIST_BASENAME)
-    with _CNA_DOWNLOAD_LOCK:
-        if os.path.exists(target_path):
-            if datetime.fromtimestamp(os.path.getmtime(target_path)).date() == datetime.now().date():
-                return target_path
-        print(f"Downloading the cve.org CNA list from: {CNA_LIST_URL}")
-        try:
-            req = urllib.request.Request(
-                CNA_LIST_URL, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-            )
-            with urllib.request.urlopen(req, timeout=15) as response:
-                payload = response.read()
-            json.loads(payload)  # a truncated body must not overwrite a good copy
-            os.makedirs(data_dir, exist_ok=True)
-            tmp_path = target_path + ".tmp"
-            with open(tmp_path, "wb") as out_file:
-                out_file.write(payload)
-            os.replace(tmp_path, target_path)
-            return target_path
-        except Exception as e:  # noqa: BLE001 - any failure falls back to the local copy
-            print(f"Failed to download the cve.org CNA list: {e}")
-            return target_path if os.path.exists(target_path) else None
-
-
-def cna_roster(data_dir=None):
-    """How many CNAs the CVE Program currently lists, or ``None`` when the list
-    is unavailable.
-
-    Returns ``{"total", "partners", "roles", "shortnames", "retrieved"}``:
-    ``total`` is the partners holding an assigning role (``CNA_ASSIGNING_ROLES``)
-    — the chart's denominator — ``partners`` is every record on the list
-    including the roots and the Secretariat, ``roles`` is the whole role
-    breakdown, ``shortnames`` are the assigning partners' short names, and
-    ``retrieved`` is the day the local copy was downloaded (the list carries no
-    date of its own).
-    """
-    path = download_cna_list(data_dir)
-    if not path:
-        return None
-    key = (path, os.path.getmtime(path))
-    if key in _cna_roster_cache:
-        return _cna_roster_cache[key]
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError) as e:
-        print(f"Could not read the CNA list {path}: {e}")
-        return None
-    if not isinstance(data, list) or not data:
-        print(f"Unexpected CNA list shape in {path}")
-        return None
-
-    members, roles = _extract_assigning_cna_members(data)
-
-    roster = {
-        "total": len(members),
-        "partners": len(data),
-        "roles": roles,
-        "shortnames": set(members),
-        "members": members,
-        "retrieved": datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d"),
-    }
-    _cna_roster_cache[key] = roster
-    return roster
-
-
-def _prev_year_month(year, month):
-    """Return ``YYYY-MM`` for the calendar month immediately preceding ``year``/``month``."""
-    y, mo = int(year), int(month)
-    if mo == 1:
-        return f"{y - 1:04d}-12"
-    return f"{y:04d}-{mo - 1:02d}"
-
-
-def _month_end_date(year, month):
-    """ISO date string ``YYYY-MM-DD`` for the last calendar day of ``year``/``month``."""
-    y, mo = int(year), int(month)
-    return f"{y:04d}-{mo:02d}-{calendar.monthrange(y, mo)[1]:02d}"
-
-
-def _github_headers():
-    """HTTP headers for GitHub API requests (authenticated when a token is set)."""
-    headers = {
-        "User-Agent": "VULN-Stats",
-        "Accept": "application/vnd.github+json",
-    }
-    token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
-
-
-def _select_cna_list_commits_via_git(year_str, cutoffs):
-    """Resolve ``{month: (commit_date_iso, sha)}`` using a blobless shallow bare
-    git clone of ``CNA_LIST_GIT_URL``.
-
-    Avoids the GitHub REST API completely (no 60 req/hr unauthenticated IP rate
-    limit and no token required). ``--filter=blob:none`` fetches only commit and
-    tree metadata so ``rev-list --first-parent`` resolves every month-end SHA
-    locally; the JSON snapshots themselves are then fetched from
-    ``raw.githubusercontent.com`` (also unthrottled by the REST API limit).
-    """
-    import subprocess
-    import tempfile
-
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    shallow_since = f"{int(year_str) - 1}-07-01"
-    with tempfile.TemporaryDirectory(prefix="cna_roster_git_") as tmpdir:
-        bare = os.path.join(tmpdir, "repo.git")
-        clone_cmd = [
-            "git", "clone", "--bare", "--quiet",
-            "--filter=blob:none",
-            "--single-branch", "--branch", CNA_LIST_BRANCH,
-            f"--shallow-since={shallow_since}",
-            CNA_LIST_GIT_URL, bare,
-        ]
-        res = subprocess.run(clone_cmd, env=env, capture_output=True, text=True, timeout=60)
-        if res.returncode != 0:
-            # Retry without --shallow-since in case the branch has no commits since then
-            clone_cmd = [
-                "git", "clone", "--bare", "--quiet",
-                "--filter=blob:none",
-                "--single-branch", "--branch", CNA_LIST_BRANCH,
-                CNA_LIST_GIT_URL, bare,
-            ]
-            res = subprocess.run(clone_cmd, env=env, capture_output=True, text=True, timeout=90)
-            if res.returncode != 0:
-                raise RuntimeError((res.stderr or res.stdout or f"exit {res.returncode}").strip())
-
-        def _query_all():
-            found = {}
-            for m, c_iso in cutoffs.items():
-                sha = subprocess.check_output(
-                    [
-                        "git", "-C", bare, "rev-list", "--first-parent", "-n", "1",
-                        f"--before={c_iso}", "HEAD", "--", CNA_LIST_PATH,
-                    ],
-                    env=env, text=True, timeout=15,
-                ).strip()
-                if sha:
-                    c_date = subprocess.check_output(
-                        ["git", "-C", bare, "show", "-s", "--format=%cI", sha],
-                        env=env, text=True, timeout=15,
-                    ).strip()
-                    found[m] = (c_date, sha)
-            return found
-
-        selected = _query_all()
-        if len(selected) < len(cutoffs):
-            # Earliest requested month may predate the shallow boundary: unshallow
-            # (still --filter=blob:none, so commits/trees only) and re-query.
-            unshallow = subprocess.run(
-                ["git", "-C", bare, "fetch", "--quiet", "--unshallow"],
-                env=env, capture_output=True, text=True, timeout=90,
-            )
-            if unshallow.returncode == 0:
-                selected = _query_all()
-        return selected
-
-
-def _fetch_cna_list_commits_until(earliest_cutoff, latest_cutoff, single_month=False):
-    """Return ``[(idx, commit_date_iso, sha), ...]`` for ``CNA_LIST_PATH`` commits
-    on ``CNA_LIST_BRANCH`` up to ``latest_cutoff``, stopping once a commit at or
-    before ``earliest_cutoff`` has been seen."""
-    import urllib.parse
-    import urllib.request
-
-    headers = _github_headers()
-    per_page = 1 if single_month else 100
-    max_pages = 1 if single_month else 10
-    commits = []
-    idx = 0
-    for page in range(1, max_pages + 1):
-        params = urllib.parse.urlencode({
-            "sha": CNA_LIST_BRANCH,
-            "path": CNA_LIST_PATH,
-            "until": latest_cutoff,
-            "per_page": per_page,
-            "page": page,
-        })
-        req = urllib.request.Request(f"{CNA_LIST_COMMITS_URL}?{params}", headers=headers)
-        with urllib.request.urlopen(req, timeout=20) as response:
-            page_items = json.loads(response.read())
-        if not isinstance(page_items, list) or not page_items:
-            break
-        oldest_date = None
-        for item in page_items:
-            if not isinstance(item, dict):
-                continue
-            sha = item.get("sha")
-            commit_obj = item.get("commit") or {}
-            c_date = (
-                (commit_obj.get("committer") or {}).get("date")
-                or (commit_obj.get("author") or {}).get("date")
-            )
-            if sha and c_date:
-                commits.append((idx, c_date, sha))
-                idx += 1
-                if oldest_date is None or c_date < oldest_date:
-                    oldest_date = c_date
-        if len(page_items) < per_page or (oldest_date is not None and oldest_date <= earliest_cutoff):
-            break
-    return commits
-
-
-def _fetch_cna_list_at_sha(sha):
-    """Fetch ``CNAsList.json`` at a specific commit SHA and return ``(total, partners, members)``."""
-    import urllib.request
-
-    url = f"https://raw.githubusercontent.com/{CNA_LIST_REPO}/{sha}/{CNA_LIST_PATH}"
-    req = urllib.request.Request(
-        url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-    )
-    with urllib.request.urlopen(req, timeout=20) as response:
-        data = json.loads(response.read())
-    if not isinstance(data, list) or not data:
-        raise ValueError(f"Unexpected CNA list shape at {sha[:10]}")
-    members, _ = _extract_assigning_cna_members(data)
-    return len(members), len(data), members
-
-
-def cna_roster_history_details(year_months, data_dir=None, include_members=True):
-    """End-of-month listed CNA totals (and optionally member maps) for completed ``YYYY-MM`` months.
-
-    ``CNAsList.json`` itself carries no onboarding dates, only the live roster,
-    so month-end snapshots come from the git commit history of that exact file in
-    ``CVEProject/cve-website`` (last commit at or before ``YYYY-MM-<last_day>T23:59:59Z``).
-    Closed months are immutable and cached on disk in
-    ``$DATA_DIR/cve_org_cna_roster_history.json`` so each closed month is fetched
-    at most once. Returns ``{ym_str: {"total": int, "members": dict | None}}`` for
-    every resolved month (empty dict if offline and uncached).
-    """
-    yms_norm = sorted({
-        f"{int(ym[:4]):04d}-{int(ym[5:7]):02d}"
-        for ym in (year_months or ())
-        if isinstance(ym, str) and len(ym) >= 7
-    })
-    if not yms_norm:
-        return {}
-
-    data_dir = os.path.abspath(data_dir or os.getenv("DATA_DIR") or os.getcwd())
-    cache_path = os.path.join(data_dir, CNA_LIST_HISTORY_BASENAME)
-
-    with _CNA_HISTORY_LOCK:
-        cached_months = {}
-        if os.path.exists(cache_path):
-            try:
-                with open(cache_path, "r", encoding="utf-8") as f:
-                    payload = json.load(f)
-                if (
-                    isinstance(payload, dict)
-                    and payload.get("source") == _CNA_HISTORY_SOURCE
-                    and payload.get("roles") == list(CNA_ASSIGNING_ROLES)
-                    and isinstance(payload.get("months"), dict)
-                ):
-                    cached_months = dict(payload["months"])
-            except (OSError, ValueError) as e:
-                print(f"Could not read CNA roster history cache {cache_path}: {e}")
-
-        missing = [
-            ym for ym in yms_norm
-            if not isinstance((cached_months.get(ym) or {}).get("total"), int)
-        ]
-        # Older caches stored totals and SHAs without member lists; backfill
-        # members directly from the cached SHAs without re-cloning git.
-        needs_members = [
-            ym for ym in yms_norm
-            if include_members
-            and ym not in missing
-            and not isinstance((cached_months.get(ym) or {}).get("members"), dict)
-            and isinstance((cached_months.get(ym) or {}).get("sha"), str)
-        ]
-        attempt_key = (cache_path, tuple(missing), tuple(needs_members))
-        if (missing or needs_members) and attempt_key not in _cna_history_attempted:
-            _cna_history_attempted.add(attempt_key)
-            selected = {}  # ym -> (commit_date, sha)
-            for ym in needs_members:
-                entry = cached_months[ym]
-                selected[ym] = (entry.get("commit_date") or "", entry["sha"])
-
-            if missing:
-                cutoffs = {
-                    ym: f"{_month_end_date(ym[:4], ym[5:7])}T23:59:59Z"
-                    for ym in missing
-                }
-                earliest_year = min(ym[:4] for ym in missing)
-                earliest_cutoff = min(cutoffs.values())
-                latest_cutoff = max(cutoffs.values())
-                print(
-                    f"Fetching end-of-month cve.org CNA counts from git history for: "
-                    f"{', '.join(missing)}"
-                )
-                try:
-                    selected.update(_select_cna_list_commits_via_git(earliest_year, cutoffs))
-                except Exception as git_err:  # noqa: BLE001 - fall back to GitHub REST API
-                    print(
-                        f"Git history lookup failed ({git_err}); "
-                        f"falling back to GitHub commits API..."
-                    )
-                    try:
-                        commits = _fetch_cna_list_commits_until(
-                            earliest_cutoff, latest_cutoff, single_month=(len(missing) == 1),
-                        )
-                    except Exception as api_err:  # noqa: BLE001 - network/API failure falls back cleanly
-                        print(f"Failed to fetch cve.org CNA list commit history: {api_err}")
-                        commits = []
-
-                    for ym in missing:
-                        c_iso = cutoffs[ym]
-                        eligible = [c for c in commits if c[1] <= c_iso]
-                        if eligible:
-                            _, c_date, sha = max(eligible, key=lambda item: (item[1], -item[0]))
-                            selected[ym] = (c_date, sha)
-            elif needs_members:
-                print(
-                    f"Backfilling cached cve.org CNA member rosters for: "
-                    f"{', '.join(needs_members)}"
-                )
-
-            unique_shas = sorted({sha for _, sha in selected.values()})
-            sha_counts = {}
-            if unique_shas:
-                def _load_one(sha):
-                    return sha, _fetch_cna_list_at_sha(sha)
-
-                if len(unique_shas) == 1:
-                    try:
-                        sha, counts = _load_one(unique_shas[0])
-                        sha_counts[sha] = counts
-                    except Exception as e:  # noqa: BLE001
-                        print(f"Failed to fetch CNA list at {unique_shas[0][:10]}: {e}")
-                else:
-                    with concurrent.futures.ThreadPoolExecutor(
-                        max_workers=min(4, len(unique_shas))
-                    ) as ex:
-                        futs = {ex.submit(_load_one, sha): sha for sha in unique_shas}
-                        for fut in concurrent.futures.as_completed(futs):
-                            sha = futs[fut]
-                            try:
-                                _, counts = fut.result()
-                                sha_counts[sha] = counts
-                            except Exception as e:  # noqa: BLE001
-                                print(f"Failed to fetch CNA list at {sha[:10]}: {e}")
-
-            updated = False
-            for ym, (c_date, sha) in selected.items():
-                if sha not in sha_counts:
-                    continue
-                total, partners, members = sha_counts[sha]
-                cached_months[ym] = {
-                    "total": total,
-                    "partners": partners,
-                    "sha": sha,
-                    "commit_date": c_date,
-                    "as_of": _month_end_date(ym[:4], ym[5:7]),
-                    "members": members,
-                }
-                updated = True
-
-            if updated:
-                try:
-                    os.makedirs(data_dir, exist_ok=True)
-                    out_payload = {
-                        "source": _CNA_HISTORY_SOURCE,
-                        "roles": list(CNA_ASSIGNING_ROLES),
-                        "months": dict(sorted(cached_months.items())),
-                    }
-                    tmp_path = cache_path + ".tmp"
-                    with open(tmp_path, "w", encoding="utf-8") as f:
-                        json.dump(out_payload, f, indent=2)
-                    os.replace(tmp_path, cache_path)
-                except OSError as e:
-                    print(f"Could not write CNA roster history cache {cache_path}: {e}")
-
-        return {
-            ym: {
-                "total": cached_months[ym]["total"],
-                "members": (
-                    cached_months[ym]["members"]
-                    if isinstance(cached_months[ym].get("members"), dict)
-                    else None
-                ),
-            }
-            for ym in yms_norm
-            if isinstance((cached_months.get(ym) or {}).get("total"), int)
-        }
-
-
-def cna_roster_history_ym(year_months, data_dir=None):
-    """End-of-month listed CNA counts for a set of ``YYYY-MM`` completed months.
-
-    Thin wrapper around :func:`cna_roster_history_details` returning ``{ym_str: total_int}``.
-    """
-    details = cna_roster_history_details(year_months, data_dir=data_dir, include_members=True)
-    return {ym: info["total"] for ym, info in details.items()}
-
-
-def cna_roster_history(year, closed_months, data_dir=None):
-    """End-of-month listed CNA counts for completed months of ``year``.
-
-    Thin wrapper around :func:`cna_roster_history_ym` returning ``{month_str: total_int}``.
-    """
-    year_str = str(year)
-    yms = [f"{year_str}-{int(m):02d}" for m in (closed_months or ())]
-    res = cna_roster_history_ym(yms, data_dir=data_dir)
-    return {ym[5:7]: val for ym, val in res.items()}
-
-
-def _warm_active_cna_roster_history(stats, anchor_date, anchor_month_complete=False):
-    """Pre-populate closed-month CNA roster history before worker processes spawn."""
-    if not anchor_date or len(anchor_date) < 7:
-        return
-    year = anchor_date[:4]
-    anchor_month = anchor_date[5:7]
-    months = [m for m in sorted(stats) if m <= anchor_month and stats[m].get(year)]
-    if not months:
-        return
-    closed = [
-        f"{year}-{m}" for m in months
-        if not (m == anchor_month and not anchor_month_complete)
-    ]
-    # Also fetch the month preceding the first plotted month so every month's
-    # ladder bar has both its 1st-of-month opening count and month-end count.
-    yms = [_prev_year_month(year, months[0])] + closed
-    cna_roster_history_ym(yms)
-
-
-# A record Vulners has not finished processing can carry the assigner's raw
-# address (NVD's sourceIdentifier, e.g. "disclosure@vulncheck.com") as its
-# ``cna``/``reporter`` instead of the CNA's short name ("VulnCheck"). It is
-# transient — the same record reads "VulnCheck" a few hours later — so a run
-# just after a CNA's batch counts that CNA twice, once under an address that
-# looks like a CNA nobody has seen this year. Seen 2026-11-10: the 02:26 UTC
-# page build had 24 such addresses in November (active CNAs 152 vs 133 locally
-# six hours later; VulnCheck split 609 + 132). Huntr's "@huntrdev" labels are
-# handles, not addresses, and do not match.
-_EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
-# The address is never mapped by inference — not by contact address, not by
-# domain (one domain is shared by up to five distinct CNAs: google.com is
-# Google, GoogleCloud, Google_Devices, Mandiant and google_android), and not by
-# case-blind spelling (Snow and SNOW are two CNAs). Each such record's CNA is
-# read from its own official CVE record, ``cveMetadata.assignerShortName`` on
-# the CVE Program's public record API, and cached in DATA_DIR. A record the API
-# cannot answer for keeps its address label and is listed in the run's output.
-CVE_RECORD_API = "https://cveawg.mitre.org/api/cve/{}"
-CVE_ASSIGNER_CACHE_BASENAME = "cve_assigner_cache.json"
-
-
-class CveAssignerLookup:
-    """CVE id -> ``assignerShortName`` from the official CVE record, cached on
-    disk (an assigner does not change once a record is published). After the
-    first network failure the rest of the run uses the cache only."""
-
-    def __init__(self, data_dir=None):
-        data_dir = os.path.abspath(data_dir or os.getenv("DATA_DIR") or os.getcwd())
-        self.path = os.path.join(data_dir, CVE_ASSIGNER_CACHE_BASENAME)
-        self.cache = {}
-        self.dirty = False
-        self.offline = False
-        self.session = None
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                self.cache = {k: v for k, v in loaded.items() if isinstance(v, str) and v}
-        except (OSError, ValueError):
-            pass
-
-    def __call__(self, cve_id):
-        cve_id = str(cve_id or "").upper()
-        if not cve_id.startswith("CVE-"):
-            return None
-        if cve_id in self.cache:
-            return self.cache[cve_id]
-        if self.offline:
-            return None
-        if self.session is None:
-            self.session = requests.Session()
-            self.session.headers["User-Agent"] = "vuln-stats-dashboard"
-        try:
-            resp = self.session.get(CVE_RECORD_API.format(cve_id), timeout=15)
-            if resp.status_code == 404:
-                return None
-            resp.raise_for_status()
-            meta = resp.json().get("cveMetadata") or {}
-        except (requests.RequestException, ValueError) as e:
-            print(f"CVE record API unavailable ({e}); assigner addresses stay unresolved.")
-            self.offline = True
-            return None
-        short = meta.get("assignerShortName")
-        if not short or str(meta.get("state", "")).upper() != "PUBLISHED":
-            return None
-        self.cache[cve_id] = short
-        self.dirty = True
-        return short
-
-    def prefetch(self, cve_ids):
-        """Concurrently fetch official CVE records for unresolved ``cve_ids``."""
-        if self.offline:
-            return
-        todo = [
-            cid for cid in dict.fromkeys(str(c or "").upper() for c in cve_ids)
-            if cid.startswith("CVE-") and cid not in self.cache
-        ]
-        if len(todo) <= 1:
-            return
-
-        def _fetch_one(cve_id):
-            if self.offline:
-                return cve_id, None, False
-            try:
-                resp = _http_session().get(
-                    CVE_RECORD_API.format(cve_id),
-                    headers={"User-Agent": "vuln-stats-dashboard"},
-                    timeout=15,
-                )
-                if resp.status_code == 404:
-                    return cve_id, None, False
-                resp.raise_for_status()
-                meta = resp.json().get("cveMetadata") or {}
-            except (requests.RequestException, ValueError) as e:
-                return cve_id, str(e), True
-            short = meta.get("assignerShortName")
-            if not short or str(meta.get("state", "")).upper() != "PUBLISHED":
-                return cve_id, None, False
-            return cve_id, short, False
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(todo))) as ex:
-            for cve_id, val, failed in ex.map(_fetch_one, todo):
-                if failed:
-                    if not self.offline:
-                        print(f"CVE record API unavailable ({val}); assigner addresses stay unresolved.")
-                        self.offline = True
-                elif val:
-                    self.cache[cve_id] = val
-                    self.dirty = True
-
-    def save(self):
-        if not self.dirty:
-            return
-        try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.cache, f, separators=(",", ":"), sort_keys=True)
-            os.replace(tmp, self.path)
-        except OSError as e:
-            print(f"Could not save {self.path}: {e}")
-
-
-def cna_label_folds(short_names, labels, roster):
-    """``{official short name: archive label}`` for short names the archive
-    spells differently (``Samsung_Mobile`` → ``SamsungMobile``). A fold happens
-    only when it cannot merge two CNAs: the archive label differs from the
-    short name in case and punctuation alone, is the only archive label that
-    does, is not itself a short name on the cve.org roster, and no other roster
-    short name normalises to the same key (Snow / SNOW). Without the roster,
-    nothing is folded."""
-    if not roster:
-        return {}
-    key = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
-    roster_keys = collections.Counter(key(s) for s in roster["shortnames"])
-    by_key = collections.defaultdict(set)
-    for label in labels:
-        by_key[key(label)].add(label)
-    folds = {}
-    for short in short_names:
-        k = key(short)
-        twins = by_key.get(k, set()) - {short}
-        if (len(twins) == 1 and roster_keys[k] <= 1
-                and not (twins & roster["shortnames"]) and short not in labels):
-            folds[short] = next(iter(twins))
-    return folds
-
-
 # ── Kernel bug-fix discovery vs CVE publishing ───────────────────────────────
 # HAND-TRANSCRIBED DATA. The top panel of the kernel-fixes slide is not in the
 # archive: it comes from LWN's chart "Bugs introduced and fixed by release",
@@ -3510,337 +1834,6 @@ KERNEL_CNA_START = "2024-02-01"
 KERNEL_CALENDAR_START = "2024-01-01"
 
 
-def daily_publication_series(daily_counts, start_date, end_date):
-    """Continuous daily publication counts from ``daily_counts[year][mm-dd]``
-    between two ISO dates inclusive, as ``(dates, counts)``."""
-    start = date.fromisoformat(start_date)
-    end = date.fromisoformat(end_date[:10])
-    dates, counts = [], []
-    cur = start
-    while cur <= end:
-        dates.append(datetime(cur.year, cur.month, cur.day))
-        counts.append(daily_counts.get(str(cur.year), {}).get(cur.strftime("%m-%d"), 0))
-        cur += timedelta(days=1)
-    return dates, counts
-
-
-# ── EPSS: recency penalty and recall ─────────────────────────────────────────
-# Two slides re-render panels of cve_epss_comparison.py's dashboards from the
-# monthly pass. The archive side is collected here (``epss_rows``: one row per
-# CVE of the last seven years — id, publication day, exploited-in-the-wild
-# flag); the EPSS side is the daily score feeds from empiricalsec/epss_scores,
-# fetched and read exactly as that script does (the helpers below are ported
-# from it). The feeds are only touched when the slides render, i.e. locally.
-EPSS_HIGH_CUTOFF = 0.10            # "EPSS flagged it": score at/above this
-EPSS_FEED_BASE_URL = "https://raw.githubusercontent.com/empiricalsec/epss_scores/main"
-AGING_SNAPSHOTS_BACK = 3           # snapshots at the anchor feed date, -1y, -2y, -3y
-AGING_MAX_AGE = 3                  # cohort ages 0..3 tracked per snapshot
-AGING_MAX_DATE_DRIFT_DAYS = 14     # reject a resolved snapshot further than this from target
-EPSS_RECALL_YEARS_BACK = 3         # recall slide: anchor year and the three before it
-# Rows are kept for cohorts the oldest snapshot can see: anchor year - 3 (oldest
-# snapshot) - 3 (its oldest cohort).
-EPSS_ROWS_YEARS_BACK = AGING_SNAPSHOTS_BACK + AGING_MAX_AGE
-
-
-def _epss_data_dir():
-    return os.path.abspath(os.getenv("DATA_DIR") or os.getcwd())
-
-
-def download_latest_epss_scores(data_dir=None):
-    """Path to the newest EPSS daily feed (today, walking back up to 7 days),
-    downloaded into ``data_dir`` unless already there; falls back to the newest
-    local feed. Ported from cve_epss_comparison.py."""
-    _local_only("EPSS feeds")
-    import urllib.error
-    import urllib.request
-
-    data_dir = os.path.abspath(data_dir or _epss_data_dir())
-    os.makedirs(data_dir, exist_ok=True)
-    today = datetime.now()
-    for i in range(7):
-        date_check = today - timedelta(days=i)
-        file_name = f"epss_scores-{date_check.strftime('%Y-%m-%d')}.csv.gz"
-        target_path = os.path.join(data_dir, file_name)
-        if os.path.exists(target_path) and os.path.getsize(target_path) > 0:
-            return target_path
-        url = f"{EPSS_FEED_BASE_URL}/{date_check.strftime('%Y')}/{file_name}"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-            with urllib.request.urlopen(req, timeout=15) as response:
-                payload = response.read()
-            with open(target_path, "wb") as out_file:
-                out_file.write(payload)
-            print(f"Downloaded EPSS feed {file_name}")
-            return target_path
-        except urllib.error.HTTPError as e:
-            if e.code != 404:
-                print(f"HTTP error downloading {file_name}: {e}")
-        except Exception as e:  # noqa: BLE001
-            print(f"Error downloading {file_name}: {e}")
-    existing = sorted(glob.glob(os.path.join(data_dir, "epss_scores-*.csv.gz")))
-    if existing:
-        print(f"EPSS feed download failed; using newest local feed {os.path.basename(existing[-1])}")
-        return existing[-1]
-    raise RuntimeError("No EPSS feed could be downloaded and none is present locally.")
-
-
-def download_historical_epss_scores(data_dir, target_date_str):
-    """``(path, actual_date)`` for the EPSS feed nearest ``target_date_str``
-    (exact day first, then ±1..7 days). Ported from cve_epss_comparison.py."""
-    _local_only("EPSS feeds")
-    import urllib.error
-    import urllib.request
-
-    target_date = datetime.strptime(target_date_str, "%Y-%m-%d")
-    for offset in [0] + [d for i in range(1, 8) for d in (-i, i)]:
-        date_check = target_date + timedelta(days=offset)
-        date_str = date_check.strftime("%Y-%m-%d")
-        file_name = f"epss_scores-{date_str}.csv.gz"
-        target_path = os.path.join(data_dir, file_name)
-        if os.path.exists(target_path) and os.path.getsize(target_path) > 0:
-            return target_path, date_str
-        url = f"{EPSS_FEED_BASE_URL}/{date_check.strftime('%Y')}/{file_name}"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-            with urllib.request.urlopen(req, timeout=60) as response:
-                payload = response.read()
-            with open(target_path, "wb") as out_file:
-                out_file.write(payload)
-            print(f"Downloaded EPSS feed {file_name}")
-            return target_path, date_str
-        except urllib.error.HTTPError as e:
-            if e.code != 404:
-                print(f"HTTP error downloading {file_name}: {e}")
-        except Exception as e:  # noqa: BLE001
-            print(f"Error downloading {file_name}: {e}")
-    existing = sorted(glob.glob(os.path.join(data_dir, target_date.strftime("epss_scores-%Y-*.csv.gz"))))
-    if existing:
-        best = existing[-1]
-        return best, os.path.basename(best).replace("epss_scores-", "").replace(".csv.gz", "")
-    raise RuntimeError(f"No EPSS feed near {target_date_str} could be downloaded and none is present locally.")
-
-
-def load_epss_scores_csv(csv_gz_path):
-    """``{CVE-ID: epss}`` from one daily feed. Ported from cve_epss_comparison.py."""
-    epss_map = {}
-    with gzip.open(csv_gz_path, "rt", encoding="utf-8") as f:
-        header = f.readline()
-        if header.startswith("#"):
-            header = f.readline()
-        if not header:
-            return epss_map
-        cols = [c.strip() for c in next(csv.reader([header]))]
-        try:
-            cve_idx = cols.index("cve")
-            epss_idx = cols.index("epss")
-        except ValueError:
-            return epss_map
-        need = max(cve_idx, epss_idx) + 1
-        for line in f:
-            if '"' in line:
-                parts = next(csv.reader([line]))
-            else:
-                parts = line.rstrip("\r\n").split(",")
-            if len(parts) < need:
-                continue
-            cve = parts[cve_idx]
-            epss_val = parts[epss_idx]
-            if cve and epss_val:
-                try:
-                    epss_map[cve.upper()] = float(epss_val)
-                except ValueError:
-                    pass
-    return epss_map
-
-
-def read_epss_model_version(csv_gz_path):
-    """The feed's model version from its leading comment line, or ``None``."""
-    try:
-        with gzip.open(csv_gz_path, "rt", encoding="utf-8") as f:
-            first_line = f.readline()
-    except Exception:  # noqa: BLE001
-        return None
-    if not first_line.startswith("#"):
-        return None
-    mv = re.search(r"model_version\s*:\s*([^,\s]+)", first_line)
-    return mv.group(1) if mv else None
-
-
-def epss_date_from_filename(csv_gz_path):
-    mv = re.search(r"epss_scores-(\d{4}-\d{2}-\d{2})\.csv\.gz$", os.path.basename(csv_gz_path or ""))
-    return mv.group(1) if mv else None
-
-
-def _shift_years(date_obj, years_back):
-    try:
-        return date_obj.replace(year=date_obj.year - years_back)
-    except ValueError:
-        return date_obj.replace(year=date_obj.year - years_back, day=28)
-
-
-def resolve_aging_snapshots(data_dir, anchor_date_str, anchor_path):
-    """The anchor feed plus ``AGING_SNAPSHOTS_BACK`` feeds exactly one year apart
-    (oldest first), each ``{target, date, path, model_version}``; a feed that
-    cannot be fetched or drifts too far from its target is skipped. Ported from
-    cve_epss_comparison.py."""
-    anchor_date = datetime.strptime(anchor_date_str, "%Y-%m-%d")
-    snapshots = [{"target": anchor_date_str, "date": anchor_date_str, "path": anchor_path,
-                  "model_version": read_epss_model_version(anchor_path)}]
-
-    def _resolve_one(years_back):
-        target_dt = _shift_years(anchor_date, years_back)
-        target_str = target_dt.strftime("%Y-%m-%d")
-        try:
-            path, actual_date = download_historical_epss_scores(data_dir, target_str)
-        except Exception as e:  # noqa: BLE001
-            print(f"EPSS snapshot {target_str} unavailable ({e}); skipped.")
-            return None
-        drift = abs((datetime.strptime(actual_date, "%Y-%m-%d") - target_dt).days)
-        if drift > AGING_MAX_DATE_DRIFT_DAYS:
-            print(f"EPSS snapshot {target_str} resolved to {actual_date}, {drift} days off; skipped.")
-            return None
-        return {"target": target_str, "date": actual_date, "path": path,
-                "model_version": read_epss_model_version(path)}
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=AGING_SNAPSHOTS_BACK) as ex:
-        for snap in ex.map(_resolve_one, range(1, AGING_SNAPSHOTS_BACK + 1)):
-            if snap is not None:
-                snapshots.append(snap)
-    snapshots.sort(key=lambda snap: snap["date"])
-    return snapshots
-
-
-def cohort_aging_from_rows(epss_rows, snapshots, keep_path=None, out_maps=None):
-    """Phase two of cve_epss_comparison.py's ``load_epss_cohort_aging_data``, run
-    over the rows the monthly pass already holds instead of a second archive
-    scan: for every (snapshot, publication-year cohort) the scores that snapshot
-    gave the cohort's CVEs published on or before the snapshot date. Returns
-    ``{snapshot_date: {year: {"scores", "eligible", "missing"}}}``.
-
-    When ``keep_path`` and ``out_maps`` are given, the loaded score map for
-    ``keep_path`` is stored in ``out_maps[keep_path]`` so callers (e.g.
-    ``_epss_context``) do not decompress the anchor feed a second time."""
-    for snap in snapshots:
-        snap_year = int(snap["date"][:4])
-        snap["cohort_years"] = [str(snap_year - age) for age in range(AGING_MAX_AGE + 1)]
-
-    # Group rows by publication year once rather than scanning all rows per snapshot.
-    by_year = collections.defaultdict(list)
-    for cve_key, published_day, _wild in epss_rows:
-        by_year[published_day[:4]].append((cve_key, published_day))
-
-    def _score_snap(snap):
-        snap_date = snap["date"]
-        snap_years = snap["cohort_years"]
-        epss_map = load_epss_scores_csv(snap["path"])
-        n_scores = len(epss_map)
-        get_score = epss_map.get
-        bucket_out = {}
-        for year in snap_years:
-            yr_scores = []
-            elig = 0
-            miss = 0
-            for cve_key, published_day in by_year.get(year, ()):
-                if published_day > snap_date:
-                    continue
-                elig += 1
-                epss_val = get_score(cve_key)
-                if epss_val is not None:
-                    yr_scores.append(epss_val)
-                else:
-                    miss += 1
-            bucket_out[year] = {"scores": np.array(yr_scores), "eligible": elig, "missing": miss}
-        kept = epss_map if (keep_path and snap["path"] == keep_path) else None
-        return snap_date, n_scores, bucket_out, kept
-
-    res = {}
-    if len(snapshots) > 1:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(snapshots))) as ex:
-            results_list = list(ex.map(_score_snap, snapshots))
-    else:
-        results_list = [_score_snap(s) for s in snapshots]
-
-    for snap, (snap_date, n_scores, bucket_out, kept) in zip(snapshots, results_list):
-        snap["n_scores"] = n_scores
-        res[snap_date] = bucket_out
-        if kept is not None and out_maps is not None:
-            out_maps[keep_path] = kept
-    return res
-
-
-def calculate_cohort_aging_stats(aging_data, snapshots):
-    """Ported verbatim in substance from cve_epss_comparison.py: share of each
-    scored cohort at/above ``EPSS_HIGH_CUTOFF`` by publication year and by cohort
-    age at scoring time, plus each snapshot's own oldest-to-newest fall."""
-    cells = {}
-    by_age = {age: {} for age in range(AGING_MAX_AGE + 1)}
-    for snap in snapshots:
-        snap_date = snap["date"]
-        snap_year = int(snap_date[:4])
-        cells[snap_date] = {}
-        for year, bucket in aging_data[snap_date].items():
-            year_scores = bucket["scores"]
-            n_scored = len(year_scores)
-            age = snap_year - int(year)
-            if n_scored == 0:
-                cells[snap_date][year] = None
-                continue
-            pct_ge_cutoff = float(np.sum(year_scores >= EPSS_HIGH_CUTOFF)) / n_scored * 100
-            cells[snap_date][year] = {
-                "age": age, "year": year, "n_scored": n_scored, "eligible": bucket["eligible"],
-                "missing": bucket["missing"],
-                "unscored_pct": bucket["missing"] / bucket["eligible"] * 100 if bucket["eligible"] else 0.0,
-                "pct_ge_cutoff": pct_ge_cutoff,
-                "median": float(np.median(year_scores)), "mean": float(np.mean(year_scores)),
-            }
-            by_age[age][snap_date] = pct_ge_cutoff
-    age_spread = {}
-    for age, per_snapshot in by_age.items():
-        if per_snapshot:
-            values = list(per_snapshot.values())
-            age_spread[age] = {"min": min(values), "max": max(values), "spread": max(values) - min(values),
-                               "mean": sum(values) / len(values), "n_snapshots": len(values)}
-    oldest_age = max(age_spread) if age_spread else AGING_MAX_AGE
-    drops = {}
-    for snap_date, snap_cells in cells.items():
-        snap_year = int(snap_date[:4])
-        base = snap_cells.get(str(snap_year - oldest_age))
-        newest = snap_cells.get(str(snap_year))
-        if base and newest and base["pct_ge_cutoff"] > 0:
-            ratio = newest["pct_ge_cutoff"] / base["pct_ge_cutoff"]
-            drops[snap_date] = {"ratio": ratio, "drop_pct": (1 - ratio) * 100, "from_age": oldest_age}
-    return {"cells": cells, "by_age": by_age, "age_spread": age_spread, "drops": drops, "oldest_age": oldest_age}
-
-
-def epss_recall_by_year(epss_rows, epss_map, anchor_date, years, exploited_ids=None):
-    """Per publication year, the same-period (Jan 1 → anchor month-day) sets
-    cve_epss_comparison.py's overlap chart uses: CVEs the latest feed scores above
-    ``EPSS_HIGH_CUTOFF`` and exploited CVEs, and the share of the exploited ones
-    EPSS flagged (recall). "Exploited" is membership of ``exploited_ids`` (the
-    CISA KEV catalog on the slide) when given, else the archive's wildExploited
-    flag as the standalone script uses."""
-    cutoff_md = anchor_date[5:10]
-    out = []
-    for year in years:
-        epss_set, wild_set, pop = set(), set(), 0
-        for cve_key, published_day, wild in epss_rows:
-            if published_day[:4] != year or published_day[5:10] > cutoff_md:
-                continue
-            pop += 1
-            val = epss_map.get(cve_key)
-            if val is not None and val > EPSS_HIGH_CUTOFF:
-                epss_set.add(cve_key)
-            if (cve_key in exploited_ids) if exploited_ids is not None else wild:
-                wild_set.add(cve_key)
-        both = epss_set & wild_set
-        out.append({
-            "year": year, "pop": pop, "n_epss": len(epss_set), "n_wild": len(wild_set), "both": len(both),
-            "epss_only": len(epss_set - wild_set), "expl_only": len(wild_set - epss_set),
-            "recall": (len(both) / len(wild_set) * 100.0) if wild_set else 0.0,
-        })
-    return out, cutoff_md
-
-
 # ── NVD status charts ────────────────────────────────────────────────────────
 # Every CVE carries the NVD ``vulnStatus`` it was published with; these two
 # charts count them by year and by week. Only the six NVD workflow statuses are
@@ -3877,11 +1870,6 @@ UNANALYZED_ENRICHMENT_METRICS = (
     ("cpe",  "CPE",  C_GREEN, "#7BED9F"),
 )
 
-
-def _last_full_week_sunday(anchor_date):
-    """Sunday ending the last complete Mon–Sun week on or before ``anchor_date``."""
-    anchor = date.fromisoformat(anchor_date[:10])
-    return anchor - timedelta(days=(anchor.weekday() + 1) % 7)
 
 # ── Sankey lane colors ───────────────────────────────────────────────────────
 # A lane's color belongs to its *place* in the ranking, not to the CNA's name.
@@ -4195,383 +2183,34 @@ def _stamp():
     return f"Generated on {today} | Data through {_DATA_THROUGH}"
 
 
-def _counter_dd():
-    return collections.defaultdict(collections.Counter)
-
-
-def _candidate_bucket():
-    return {
-        "active": 0,
-        "rejected": 0,
-        "ref_types": collections.Counter(),
-        "source_sets": collections.Counter(),
-    }
-
-
-def _merge_scan_acc(
-    accs,
-    stats,
-    partial_stats,
-    daily_counts_2025,
-    daily_counts_2026,
-    daily_cna_counts_2026,
-    daily_counts,
-    daily_counts_kernel,
-    candidate_stats,
-    status_yearly,
-    status_weekly,
-    status_cna,
-    unanalyzed_enrichment_cna,
-    chrome_cves,
-    android_cves,
-    fanout_records,
-    epss_rows,
-    wild_first_seen,
-    wild_sources,
-    wild_cve_first_seen,
-    exploited_cve_published,
-    exploited_cve_candidate,
-    native_labels,
-    resolved_labels,
-    unresolved_labels,
-):
-    total_processed = 0
-    relevant_found = 0
-    for acc in accs:
-        total_processed += acc["total_processed"]
-        relevant_found += acc["relevant_found"]
-        for m, by_y in acc["stats"].items():
-            for y, c in by_y.items():
-                stats[m][y].update(c)
-        for m, by_y in acc["partial_stats"].items():
-            for y, c in by_y.items():
-                partial_stats[m][y].update(c)
-        daily_counts_2025.update(acc["daily_counts_2025"])
-        daily_counts_2026.update(acc["daily_counts_2026"])
-        for cna, c in acc["daily_cna_counts_2026"].items():
-            daily_cna_counts_2026[cna].update(c)
-        for y, c in acc["daily_counts"].items():
-            daily_counts[y].update(c)
-        for y, c in acc["daily_counts_kernel"].items():
-            daily_counts_kernel[y].update(c)
-        for mkey, cs in acc["candidate_stats"].items():
-            dst = candidate_stats[mkey]
-            dst["active"] += cs["active"]
-            dst["rejected"] += cs["rejected"]
-            dst["ref_types"].update(cs["ref_types"])
-            dst["source_sets"].update(cs["source_sets"])
-        for y, c in acc["status_yearly"].items():
-            status_yearly[y].update(c)
-        for wk, c in acc["status_weekly"].items():
-            status_weekly[wk].update(c)
-        for cna, c in acc["status_cna"].items():
-            status_cna[cna].update(c)
-        for cna, c in acc["unanalyzed_enrichment_cna"].items():
-            unanalyzed_enrichment_cna[cna].update(c)
-        chrome_cves.extend(acc["chrome_cves"])
-        android_cves.extend(acc["android_cves"])
-        fanout_records.update(acc["fanout_records"])
-        epss_rows.extend(acc["epss_rows"])
-        wild_first_seen.update(acc["wild_first_seen"])
-        wild_sources.update(acc["wild_sources"])
-        wild_cve_first_seen.update(acc["wild_cve_first_seen"])
-        exploited_cve_published.update(acc["exploited_cve_published"])
-        exploited_cve_candidate.update(acc["exploited_cve_candidate"])
-        native_labels.update(acc["native_labels"])
-        resolved_labels.update(acc["resolved_labels"])
-        unresolved_labels.update(acc["unresolved_labels"])
-    return total_processed, relevant_found
-
-
 def count_monthly_cves(file_path, cut_off_date=None):
-    """
-    Counts CVEs published month-by-month for 2022 to 2026.
-    """
-    # stats[month_str][year_str][cna_name] = count
-    stats = collections.defaultdict(_counter_dd)
-    # partial_stats[month_str][year_str][cna_name] = count (up to current day)
-    partial_stats = collections.defaultdict(_counter_dd)
-    # daily_counts_2025[month_day_str] = count
-    daily_counts_2025 = collections.Counter()
-    # daily_counts_2026[month_day_str] = count
-    daily_counts_2026 = collections.Counter()
-    # daily_cna_counts_2026[cna_name][month_day_str] = count
-    daily_cna_counts_2026 = collections.defaultdict(collections.Counter)
-    # daily_counts[year_str][month_day_str] = count
-    daily_counts = collections.defaultdict(collections.Counter)
-    # daily_counts_kernel[year_str][month_day_str] = count, kernel CNA only
-    daily_counts_kernel = collections.defaultdict(collections.Counter)
-    # candidate_stats["YYYY-MM"] = {"active", "rejected", "ref_types": Counter,
-    # "source_sets": Counter of frozenset} -- the "hidden" reserved/candidate
-    # CVEs, excluded from the main counts. source_sets keeps each CVE's own set
-    # of sources so a pooled row can count CVEs rather than CVE x source pairs.
-    candidate_stats = collections.defaultdict(_candidate_bucket)
-    # status_yearly[year_str][vulnStatus] and status_weekly[monday_iso][vulnStatus]
-    # = count, for the NVD status charts. Counted over every record, candidates
-    # and all, the way the standalone cve_status_stats.py did, so those two
-    # pictures keep their numbers when drawn from here.
-    status_yearly = collections.defaultdict(collections.Counter)
-    status_weekly = collections.defaultdict(collections.Counter)
-    # status_cna[cna_name][vulnStatus] = count, for the per-CNA status chart:
-    # the same records as above, published STATUS_CNA_START through the Sunday
-    # ending the last full week on or before the anchor.
-    status_cna = collections.defaultdict(collections.Counter)
-    # unanalyzed_enrichment_cna[cna_name][metric_key] = count, for the companion
-    # chart of CVEs published STATUS_CNA_START..last_full_week_sunday not in
-    # Analyzed/Modified status: how many carry CVSS, CWE, or CPE from either
-    # the CNA or an ADP.
-    unanalyzed_enrichment_cna = collections.defaultdict(collections.Counter)
-    # chrome_cves: one row per Chrome-CNA CVE of the anchor year — {"id", "day",
-    # "posts": [release-post paths], "advisories": [GCSA ids], "versions":
-    # [Chrome versions], "fix_version": the version its description names,
-    # "candidate": still reserved}. Reserved CVEs are kept only when they carry
-    # a Chrome advisory, release post or Chrome Nessus plugin.
-    chrome_cves = []
-    # android_cves: one row per Android-CNA CVE of the anchor year — {"id",
-    # "day", "bulletin": bulletin path or None, "cwe": [CWE ids]}.
-    android_cves = []
-    # fanout_records[cve_id] = the archive record's facts the fan-out slide and
-    # its shortlist CSV need, for FANOUT_CVE and every FANOUT_SHORTLIST entry.
-    fanout_records = {}
+    """Counts CVEs published month-by-month for 2022 to 2026 via ``src.stats.scanner``."""
     fanout_wanted = set(FANOUT_SHORTLIST) | set(FANOUT_EXTRA_CVES) | {FANOUT_CVE, FIXSTATUS_CVE}
-    # epss_rows: (CVE id, publication day, exploited-in-the-wild flag) for every
-    # kept CVE of the last EPSS_ROWS_YEARS_BACK+1 years, for the EPSS slides.
-    epss_rows = []
-    # wild_first_seen["YYYY-MM-DD"] = CVEs whose wildExploited flag was first
-    # raised that day: the earliest ``firstSeen`` across the record's
-    # ``wildExploitedSources``. Every non-rejected record, candidates included,
-    # for the Vulners version of the exploitation-vs-volume slide.
-    wild_first_seen = collections.Counter()
-    wild_sources = collections.Counter()
-    # wild_cve_first_seen[CVE id] = that same earliest firstSeen, per CVE, so
-    # the flagged set can be merged with the CISA KEV catalog by id.
-    wild_cve_first_seen = {}
-    # exploited_cve_published[CVE id] = the record's own publication day, for
-    # every flagged CVE and every CISA KEV entry, so the trends chart can count
-    # the same CVEs by when they were published (local-only copy of the chart).
-    exploited_cve_published = {}
-    # The same CVEs that are still candidates (reserved, no published record
-    # yet): their "publication" date is only the placeholder's.
-    exploited_cve_candidate = set()
-    # The site needs these too, for the exploitation Sankey on the page; the
-    # KEV catalog is one of the site's allowed feeds.
-    kev_ids = load_cisa_kev_cves()
-    # Address-shaped CNA labels on records Vulners has not finished processing
-    # take the assigner of the record's own official CVE record (see
-    # ``CveAssignerLookup``); the archive's own labels are kept apart so a
-    # resolved short name is only ever folded into a spelling the archive uses.
-    assigner_of = CveAssignerLookup()
-    native_labels = set()
-    resolved_labels = collections.Counter()   # (address, short name) -> records
-    unresolved_labels = collections.Counter()  # address -> records
-
-    if cut_off_date:
-        now = datetime.strptime(cut_off_date, "%Y-%m-%d")
-        print(f"Limiting analysis to custom cut-off date: {cut_off_date}")
-        current_month_int = now.month
-        current_month_str = f"{current_month_int:02d}"
-        current_day = now.day
-    else:
-        today = datetime.now()
-        now = today - timedelta(days=1)
-        print(f"Limiting analysis to last full date: {now.strftime('%Y-%m-%d')}")
-        current_month_int = today.month
-        current_month_str = f"{current_month_int:02d}"
-        current_day = now.day
-
-    anchor_date_str = now.strftime("%Y-%m-%d")
-    anchor_year = anchor_date_str[:4]
-
-    # True when the anchor lands on the last day of its month, i.e. the month the
-    # data ends in is *finished*. That is what a run on the 1st sees (the anchor
-    # is the last full day, so yesterday closed out the previous month), and what
-    # the pinned year-end cut-off sees. In that case there is no running partial
-    # month: the anchor month is presented as a completed month everywhere —
-    # counted as fact in the projection, drawn full-width in the Sankeys.
-    anchor_month_complete = (now + timedelta(days=1)).month != now.month
-
-    global _DATA_THROUGH
-    _DATA_THROUGH = anchor_date_str
-
-    total_processed = 0
-    relevant_found = 0
-
-    abs_file_path = os.path.abspath(file_path)
-    if not os.path.exists(file_path):
-        print(f"Error: File {abs_file_path} not found.")
+    res = scan_cve_archive(
+        file_path,
+        cut_off_date=cut_off_date,
+        freeze_date=FREEZE_DATE,
+        tracked_years=DEFAULT_TRACKED_YEARS,
+        status_start_year=STATUS_START_YEAR,
+        status_cna_start=STATUS_CNA_START,
+        epss_rows_years_back=EPSS_ROWS_YEARS_BACK,
+        chrome_cna=CHROME_CNA,
+        android_cna=ANDROID_CNA,
+        kernel_cna=KERNEL_CNA,
+        fanout_wanted=fanout_wanted,
+        local_mode=_LOCAL,
+    )
+    if not res:
         return None
 
-    file_size = os.path.getsize(file_path)
-    print(f"Scanning file: {abs_file_path} ({file_size / (1024**3):.2f} GB)")
+    global _DATA_THROUGH
+    _DATA_THROUGH = res["anchor_date"]
 
-    start_time = time.time()
-
-    status_cna_end = _last_full_week_sunday(anchor_date_str).isoformat()
-    scan_cfg = {
-        "anchor_date_str": anchor_date_str,
-        "anchor_year": anchor_year,
-        "current_day": current_day,
-        "status_start_year": STATUS_START_YEAR,
-        "status_cna_start": STATUS_CNA_START,
-        "status_cna_end": status_cna_end,
-        "epss_min_year": int(anchor_year) - EPSS_ROWS_YEARS_BACK,
-        "chrome_cna": CHROME_CNA,
-        "android_cna": ANDROID_CNA,
-        "kernel_cna": KERNEL_CNA,
-        "kev_ids": frozenset(kev_ids),
-        "fanout_wanted": frozenset(fanout_wanted),
-        "assigner_cache": dict(assigner_of.cache),
-        "local_mode": _LOCAL,
-    }
-
-    chunk_accs = None
-    if _scan_worker.is_compact_ndjson_array(file_path):
-        n_cpus = os.cpu_count() or 1
-        use_mp = (
-            file_size >= 16 * 1024 * 1024
-            and n_cpus >= 2
-            and not os.getenv("VULN_STATS_SERIAL")
-        )
-        n_workers = min(n_cpus, 8) if use_mp else 1
-        ranges = _scan_worker.compute_line_chunks(file_path, n_workers)
-        n_chunks = len(ranges)
-        tasks = [
-            (file_path, s_off, e_off, i == 0, i == n_chunks - 1, scan_cfg)
-            for i, (s_off, e_off) in enumerate(ranges)
-        ]
-        if n_chunks > 1:
-            mp_ctx = multiprocessing.get_context("spawn")
-            with concurrent.futures.ProcessPoolExecutor(
-                max_workers=n_chunks, mp_context=mp_ctx
-            ) as ex:
-                results_raw = list(ex.map(_scan_worker.scan_chunk, tasks))
-        else:
-            results_raw = [_scan_worker.scan_chunk(tasks[0])]
-        if all(r is not None for r in results_raw):
-            chunk_accs = results_raw
-
-    if chunk_accs is not None:
-        deferred = []
-        for acc in chunk_accs:
-            if acc["deferred_email_lines"]:
-                deferred.extend(acc["deferred_email_lines"])
-                acc["deferred_email_lines"] = []
-        if deferred:
-            assigner_of.prefetch([cid for cid, _ in deferred])
-            def_acc = _scan_worker.make_empty_acc()
-            week_cache = {}
-            for _cid, raw_line in deferred:
-                _scan_worker.process_item(
-                    _scan_worker.loads_bytes(raw_line),
-                    def_acc,
-                    scan_cfg,
-                    week_cache,
-                    resolve_fn=assigner_of,
-                )
-            chunk_accs.append(def_acc)
-        total_processed, relevant_found = _merge_scan_acc(
-            chunk_accs,
-            stats, partial_stats, daily_counts_2025, daily_counts_2026,
-            daily_cna_counts_2026, daily_counts, daily_counts_kernel,
-            candidate_stats, status_yearly, status_weekly, status_cna,
-            unanalyzed_enrichment_cna,
-            chrome_cves, android_cves, fanout_records, epss_rows,
-            wild_first_seen, wild_sources, wild_cve_first_seen,
-            exploited_cve_published, exploited_cve_candidate,
-            native_labels, resolved_labels, unresolved_labels,
-        )
-    else:
-        try:
-            acc = _scan_worker.make_empty_acc()
-            week_cache = {}
-            with open(file_path, "rb", buffering=4 * 1024 * 1024) as f:
-                for item in ijson.items(f, "item", use_float=True):
-                    _scan_worker.process_item(item, acc, scan_cfg, week_cache, resolve_fn=assigner_of)
-            total_processed, relevant_found = _merge_scan_acc(
-                [acc],
-                stats, partial_stats, daily_counts_2025, daily_counts_2026,
-                daily_cna_counts_2026, daily_counts, daily_counts_kernel,
-                candidate_stats, status_yearly, status_weekly, status_cna,
-                unanalyzed_enrichment_cna,
-                chrome_cves, android_cves, fanout_records, epss_rows,
-                wild_first_seen, wild_sources, wild_cve_first_seen,
-                exploited_cve_published, exploited_cve_candidate,
-                native_labels, resolved_labels, unresolved_labels,
-            )
-        except ijson.common.IncompleteJSONError as e:
-            print(f"\nError: File parsing ended prematurely: {e}")
-            print(f"The data file '{abs_file_path}' is corrupted/incomplete.")
-            try:
-                os.remove(file_path)
-                print("Successfully deleted the corrupted file. Please re-run the script to perform a clean download.")
-            except Exception as remove_err:
-                print(f"Failed to delete the corrupted file: {remove_err}")
-            return None
-
-    duration = time.time() - start_time
-    print(f"Scan completed in {duration:.2f} seconds.")
-    print(f"Total records processed: {total_processed:,}")
-    print(f"Total 2022-2026 CVEs found: {relevant_found:,}")
-
-    # The official short name and the archive's own label for a CNA can differ
-    # in spelling ("Samsung_Mobile" vs "SamsungMobile"); ``cna_label_folds``
-    # moves a resolved short name onto the archive's spelling only where that
-    # cannot merge two CNAs.
-    assigner_of.save()
-    if resolved_labels:
-        renames = cna_label_folds({short for _, short in resolved_labels},
-                                  native_labels, cna_roster())
-
-        def _fold(counter):
-            for old, new in renames.items():
-                if old in counter:
-                    counter[new] += counter.pop(old)
-
-        for months in (stats, partial_stats):
-            for by_year in months.values():
-                for counter in by_year.values():
-                    _fold(counter)
-        _fold(status_cna)             # label -> Counter; Counter += Counter merges
-        _fold(unanalyzed_enrichment_cna)
-        _fold(daily_cna_counts_2026)
-        n = sum(resolved_labels.values())
-        print(f"Resolved {n:,} records labelled with an assigner address from their "
-              f"official CVE records ({len(resolved_labels)} address/CNA pairs; "
-              f"not yet processed by Vulners):")
-        for (addr, short), count in resolved_labels.most_common():
-            print(f"  {addr} -> {renames.get(short, short)}: {count:,}")
-    if unresolved_labels:
-        print(f"Note: {sum(unresolved_labels.values()):,} records keep an assigner address "
-              f"as their CNA label (no published CVE record to read the assigner from): "
-              + ", ".join(f"{a} ({c})" for a, c in unresolved_labels.most_common(10)))
-
-    return {
-        "stats": stats,
-        "partial_stats": partial_stats,
-        "current_month": current_month_str,
-        "current_day": current_day,
-        "anchor_date": anchor_date_str,
-        "anchor_month_complete": anchor_month_complete,
-        "daily_counts_2025": daily_counts_2025,
-        "daily_counts_2026": daily_counts_2026,
-        "daily_counts": daily_counts,
-        "daily_counts_kernel": daily_counts_kernel,
-        "daily_cna_counts_2026": daily_cna_counts_2026,
-        "candidate_stats": candidate_stats,
-        "status_yearly": status_yearly,
-        "status_weekly": status_weekly,
-        "status_cna": status_cna,
-        "unanalyzed_enrichment_cna": unanalyzed_enrichment_cna,
-        "chrome_cves": chrome_cves,
-        "android_cves": android_cves,
-        "fanout_records": fanout_records,
-        "epss_rows": epss_rows,
-        "wild_first_seen": wild_first_seen,
-        "wild_cve_first_seen": wild_cve_first_seen,
-        "exploited_cve_published": exploited_cve_published,
-        "exploited_cve_candidate": exploited_cve_candidate,
-        "wild_sources": wild_sources,
-    }
+    # Expose 2025/2026 keys alongside the generic prev/anchor keys for this edition.
+    res["daily_counts_2025"] = res["daily_counts_prev"]
+    res["daily_counts_2026"] = res["daily_counts_anchor"]
+    res["daily_cna_counts_2026"] = res["daily_cna_counts_anchor"]
+    return res
 
 
 def make_incomplete_month_printer(
@@ -5085,20 +2724,7 @@ def print_all_months_table(
 
 
 def _top_n_names(primary, others=()):
-    """The ``TOP_N`` CNAs of ``primary`` (CNA -> count) that published anything.
-
-    A tie at the cut is broken by the CNAs' combined count in ``others`` (the
-    comparison's other periods), then by name, so the CNA that matters more to
-    the picture as a whole gets the lane and the pick is the same on every run
-    (set iteration order, and with it a plain sort's tie order, varies per
-    process).
-    """
-    others = [d for d in others if d]
-
-    def key(cna):
-        return (-primary.get(cna, 0), -sum(d.get(cna, 0) for d in others), cna)
-
-    return {c for c in sorted(primary, key=key)[:TOP_N] if primary.get(c, 0) > 0}
+    return top_n_names(primary, others=others, top_n=TOP_N)
 
 
 def print_combined_incomplete_month_table(
@@ -5699,23 +3325,6 @@ def generate_sankeymatic_monthly_flow(
 
     saved_files_log.append(f"Saved monthly flow SankeyMatic input to {os.path.abspath(filename)}")
 
-
-
-def monthly_flow_rank_order(stats, partial_stats, top_names, anchor_month_str, anchor_month_complete):
-    """Rank ``top_names`` the way the monthly-flow Sankey stacks them.
-
-    That stack order *is* the ranking the lane colors are keyed on, so it has to
-    be computable without drawing the chart: the incomplete-month chart needs the
-    same answer, and it is drawn first.
-    """
-    totals = collections.Counter()
-    for m_int in range(1, int(anchor_month_str) + 1):
-        m_str = f"{m_int:02d}"
-        complete = m_str < anchor_month_str or anchor_month_complete
-        month_data = (stats if complete else partial_stats).get(m_str, {}).get("2026", {})
-        for cna, count in month_data.items():
-            totals[cna] += count
-    return sorted(top_names, key=lambda c: totals[c], reverse=True)
 
 
 def sankey_rank_color_map(stats, partial_stats, ytd_2026, anchor_month_str, anchor_month_complete):
@@ -7618,56 +5227,6 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
     )
     plt.close()
     saved_files_log.append(f"Yearly cumulative comparison chart saved to {os.path.abspath(output_filename)}")
-
-
-def _trailing_daily_ma(daily_counts, anchor_date, window_days=30):
-    """Trailing ``window_days``-day moving average of daily CVE counts ending on
-    ``anchor_date`` (reaches into December of the prior year in January)."""
-    anchor_dt = datetime.strptime(anchor_date[:10], "%Y-%m-%d")
-    total = 0
-    for offset in range(window_days):
-        dt = anchor_dt - timedelta(days=offset)
-        total += daily_counts.get(str(dt.year), {}).get(dt.strftime("%m-%d"), 0)
-    return total / window_days
-
-
-def _current_month_projection_yoy(stats, partial_stats, daily_counts, current_month_str, anchor_date):
-    """Return ``(yoy_growth, used_ma)`` for the running partial month.
-
-    Starts from the same-slice partial YoY rate ``(p26 - p25) / p25``. When its
-    implied full-month total ``g25 * (p26 / p25)`` falls below
-    ``actual + 30d_MA * remaining_days`` (for instance when the tail of last
-    year's month was unusually quiet, or actuals overtake the YoY projection),
-    switches to ``actual + 30d_MA * remaining_days`` and returns that point's
-    implied full-month YoY rate so both the current month and the OLS trend
-    feeding subsequent months reflect it.
-    """
-    p25 = sum(partial_stats[current_month_str]["2025"].values()) if (
-        partial_stats and current_month_str in partial_stats and "2025" in partial_stats[current_month_str]
-    ) else 0
-    p26 = sum(partial_stats[current_month_str]["2026"].values()) if (
-        partial_stats and current_month_str in partial_stats and "2026" in partial_stats[current_month_str]
-    ) else 0
-    g25 = sum(stats[current_month_str]["2025"].values()) if (
-        stats and current_month_str in stats and "2025" in stats[current_month_str]
-    ) else 0
-    actual_cur = sum(stats[current_month_str]["2026"].values()) if (
-        stats and current_month_str in stats and "2026" in stats[current_month_str]
-    ) else p26
-
-    yoy_growth = (p26 - p25) / p25 if p25 > 0 else None
-    yoy_proj = g25 * (1.0 + clamp_growth(yoy_growth)) if (yoy_growth is not None and g25 > 0) else None
-
-    if anchor_date and daily_counts and g25 > 0:
-        anchor_dt = datetime.strptime(anchor_date[:10], "%Y-%m-%d")
-        days_in_month = calendar.monthrange(anchor_dt.year, anchor_dt.month)[1]
-        remaining_days = max(0, days_in_month - anchor_dt.day)
-        ma_daily = _trailing_daily_ma(daily_counts, anchor_date, window_days=30)
-        ma_proj = actual_cur + ma_daily * remaining_days
-        if yoy_proj is None or ma_proj > yoy_proj:
-            return (ma_proj - g25) / g25, True
-
-    return yoy_growth, False
 
 
 def _prep_projections(stats, completed_month_strs, slope, intercept, partial_stats=None, current_month_str=None, current_month_yoy_growth=None, anchor_date=None, current_month_is_projected=False):
@@ -10167,9 +7726,10 @@ def generate(archive_path, out_dir):
     # latency is hidden behind the scan.
     def _warm_cna_feeds():
         download_cna_list()
-        ref = date.fromisoformat(CUT_OFF_DATE[:10]) if CUT_OFF_DATE else date.today()
+        win = resolve_anchor_date(cut_off_date=CUT_OFF_DATE, freeze_date=FREEZE_DATE)
+        ref = win["anchor_dt"].date()
         closed = [f"{ref.year:04d}-{mo:02d}" for mo in range(1, ref.month)]
-        if CUT_OFF_DATE and ref.day == calendar.monthrange(ref.year, ref.month)[1]:
+        if win["anchor_month_complete"]:
             closed.append(f"{ref.year:04d}-{ref.month:02d}")
         yms = [_prev_year_month(ref.year, 1)] + closed
         cna_roster_history_ym(yms)
@@ -10209,12 +7769,18 @@ def generate(archive_path, out_dir):
         for name in CHART_FILES
         if os.path.exists(os.path.join(out_dir, name))
     ]
+    footer_note = (
+        f"Final full-year 2026 edition (frozen through {FREEZE_DATE})."
+        if results.get("is_frozen")
+        else ""
+    )
     return DashboardResult(
         slug="monthly",
         title="Monthly CVE Statistics by CNA",
         blurb=MONTHLY_BLURB,
         charts=charts,
         report_text=report_buf.getvalue(),
+        footer_note=footer_note,
     )
 
 
@@ -10512,52 +8078,17 @@ def _run_monthly(results, report_buf):
     # Fit the run-rate YoY regression ONCE so both the summary table and the
     # projections chart use the exact same slope, intercept, and current-month rate.
     completed_month_strs = [m[0] for m in full_month_data]
-    x_coords = []
-    y_coords = []
-    for idx, month_str in enumerate(completed_month_strs, 1):
-        g25 = sum(stats[month_str]["2025"].values()) if month_str in stats else 0
-        g26 = sum(stats[month_str]["2026"].values()) if month_str in stats else 0
-        x_coords.append(idx)
-        y_coords.append((g26 - g25) / g25 if g25 > 0 else 0.0)
-
-    # If the current month has partial data, compute its YoY factor (upgraded
-    # to ``actual + 30d MA * remaining days`` whenever that exceeds the partial
-    # YoY projection) and include that point in the trend-line regression so
-    # subsequent months' predictions follow it — unless the anchor month has
-    # closed, in which case it is already one of the completed months above.
-    current_month_yoy_growth = None
-    current_month_is_projected = False
-    current_month_has_data_for_chart = (
-        not anchor_month_complete
-        and current_month_str and stats
-        and current_month_str in stats
-        and "2026" in stats[current_month_str]
-        and sum(stats[current_month_str]["2026"].values()) > 0
+    slope, intercept, current_month_yoy_growth, current_month_is_projected = fit_yoy_regression(
+        stats,
+        completed_month_strs,
+        current_year="2026",
+        prev_year="2025",
+        partial_stats=partial_stats,
+        daily_counts=daily_counts,
+        current_month_str=current_month_str,
+        anchor_date=anchor_date,
+        anchor_month_complete=anchor_month_complete,
     )
-    if current_month_has_data_for_chart and partial_stats:
-        current_month_yoy_growth, current_month_is_projected = _current_month_projection_yoy(
-            stats, partial_stats, daily_counts, current_month_str, anchor_date
-        )
-        if current_month_yoy_growth is not None:
-            # Add to regression data points so next months' predictions use it
-            x_coords.append(int(current_month_str))
-            y_coords.append(current_month_yoy_growth)
-
-    n_reg = len(x_coords)
-    slope = 0.0
-    intercept = 0.0
-    if n_reg >= 2:
-        mean_x = sum(x_coords) / n_reg
-        mean_y = sum(y_coords) / n_reg
-        num = sum((x_coords[i] - mean_x) * (y_coords[i] - mean_y) for i in range(n_reg))
-        den = sum((x_coords[i] - mean_x) ** 2 for i in range(n_reg))
-        if den != 0:
-            slope = num / den
-            intercept = mean_y - slope * mean_x
-        else:
-            intercept = mean_y
-    elif n_reg == 1:
-        intercept = y_coords[0]
 
     # Print the tables into the report buffer (this text is what the tables page
     # shows verbatim — the same content the old console report produced).

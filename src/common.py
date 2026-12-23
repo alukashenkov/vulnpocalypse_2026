@@ -1020,6 +1020,8 @@ def build_site(results, out_dir):
             + f'\n  <p><a href="tables.html#{html.escape(r.slug)}">View the full data tables &rarr;</a></p>\n'
             f"</section>"
         )
+    footer_notes = [r.footer_note for r in results if getattr(r, "footer_note", "")]
+    footer_prefix = " ".join(footer_notes) if footer_notes else "Rebuilt daily by GitHub Actions."
     index_body = (
         "<header>\n"
         "  <h1>Vulnpocalypse 2026 Statistics Dashboard</h1>\n"
@@ -1027,7 +1029,7 @@ def build_site(results, out_dir):
         '<a href="https://vulners.com">Vulners</a></p>\n'
         "</header>\n"
         + "\n".join(index_sections)
-        + '\n<footer>Rebuilt daily by GitHub Actions. '
+        + f'\n<footer>{html.escape(footer_prefix)} '
         '<a href="tables.html">All data tables</a>.</footer>'
     )
 

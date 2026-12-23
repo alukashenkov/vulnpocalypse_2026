@@ -37,6 +37,7 @@ class DashboardResult:
     blurb: str
     charts: List[dict] = field(default_factory=list)
     report_text: str = ""
+    footer_note: str = ""
 
 
 class Dashboard:
