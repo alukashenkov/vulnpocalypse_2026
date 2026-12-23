@@ -10036,20 +10036,15 @@ def _prep_candidate_track(candidate_stats, anchor_date=None, anchor_month_comple
             for m in months
         }
 
-    top_sources = [s for s, _ in overall.most_common(_CAND_TOP_SOURCES)]
+    # Rank rows by the current (latest) month's reserved backlog so the sources
+    # feeding the active backlog right now surface at the top (yearly total
+    # breaks ties).
+    rank_m = months[-1]
+    last = candidate_stats[rank_m]["ref_types"]
+    top_sources = sorted(overall, key=lambda s: (-last.get(s, 0), -overall[s], s))[:_CAND_TOP_SOURCES]
     other_per_month = tail_per_month(set(top_sources))
-    # When the pooled tail outweighs every source shown by yearly total, the
-    # yearly ranking is hiding where the backlog comes from now: rank the rows
-    # by the last complete month's cells instead (yearly total breaks ties).
-    ranked_by = "year"
-    ranked_month = None
-    if top_sources and sum(other_per_month.values()) > max(overall[s] for s in top_sources):
-        rank_m = months[-2] if (partial_month and len(months) >= 2) else months[-1]
-        last = candidate_stats[rank_m]["ref_types"]
-        top_sources = sorted(overall, key=lambda s: (-last.get(s, 0), -overall[s], s))[:_CAND_TOP_SOURCES]
-        other_per_month = tail_per_month(set(top_sources))
-        ranked_by = "last_month"
-        ranked_month = rank_m
+    ranked_by = "last_month"
+    ranked_month = rank_m
     rows = list(top_sources)
     if any(other_per_month.values()):
         rows.append("other sources")
