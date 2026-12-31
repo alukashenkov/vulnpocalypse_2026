@@ -295,22 +295,25 @@ def slide_yearly_cumulative(daily_counts, anchor_date_str, output_filename=SLIDE
             color=m.YEAR_COLORS[y], linestyle="--", linewidth=1.2, alpha=0.5, zorder=1,
         )
 
-    # The FIRST mid-year forecast as a dashed finish line, labelled above its
-    # right end.
-    forecast_total = p["forecast_total"]
+    # The FIRST mid-year forecast as a dashed finish line; once crossed, move
+    # its label just left of the crossing star so the curve never slices through it.
+    forecast_total, fi_line = p["forecast_total"], p["forecast_info"]
     ax.hlines(
         forecast_total, ref_dates[0], p["guide_xmax"],
         color=INK, linestyle="--", linewidth=1.2, alpha=0.5, zorder=1,
     )
     t = ax.annotate(
         f"{forecast_total:,}  {p['forecast_label']}",
-        xy=(p["guide_xmax"], forecast_total), xytext=(0, 5), textcoords="offset points",
+        xy=(fi_line["cross_x"] if fi_line else p["guide_xmax"], forecast_total),
+        xytext=(-14 if fi_line else 0, 5), textcoords="offset points",
         ha="right", va="bottom", fontsize=F_SMALL, fontweight="bold", color=INK, zorder=6,
     )
     _stroke(t, 2.5)
-    # Twice the previous year's total, drawn and labelled the same way; once the current year
-    # reaches it, a bigger star and the date on the line.
+    # Twice the previous year's total, drawn and labelled the same way; when the
+    # 100k line sits closely above it, flip the label just below its own line.
     goal_total, goal_color = p["goal_total"], m.CUMULATIVE_MARK_STAR
+    round_total, ri = p["round_total"], p["round_info"]
+    goal_below = 0 < (round_total - goal_total) < 0.055 * y_top
     ax.hlines(
         goal_total, ref_dates[0], p["guide_xmax"],
         color=INK, linestyle="--", linewidth=1.2, alpha=0.5, zorder=1,
@@ -320,13 +323,12 @@ def slide_yearly_cumulative(daily_counts, anchor_date_str, output_filename=SLIDE
         # Once crossed, just left of the star: the curve runs on through the
         # label's place at the right end.
         xy=(p["goal_info"]["cross_x"] if p["goal_info"] else p["guide_xmax"], goal_total),
-        xytext=(-14 if p["goal_info"] else 0, 5), textcoords="offset points",
-        ha="right", va="bottom", fontsize=F_SMALL, fontweight="bold", color=INK, zorder=6,
+        xytext=((-22 if goal_below else -14) if p["goal_info"] else 0, -6 if goal_below else 5), textcoords="offset points",
+        ha="right", va="top" if goal_below else "bottom", fontsize=F_SMALL, fontweight="bold", color=INK, zorder=6,
     )
     _stroke(t, 2.5)
     # The 100,000 tier, the same again; its short label stays at the right
     # end, which the curve has passed by December.
-    round_total, ri = p["round_total"], p["round_info"]
     ax.hlines(
         round_total, ref_dates[0], p["guide_xmax"],
         color=INK, linestyle="--", linewidth=1.2, alpha=0.5, zorder=1,
@@ -767,8 +769,8 @@ def slide_sankey_flow(stats, partial_stats, top_names, anchor_date, anchor_month
     # The web chart's callout paragraph becomes the slide's one-line takeaway.
     if p["show_ref"] and c and c["n_cnas"] < len(top) and c["cum"] >= m._SANKEY_ALMOST * ref_total:
         subtitle = (
-            f"{labels[-1]}: the top {c['n_cnas']} CNAs alone {c['verb']} all of {ref_label} — "
-            f"{c['cum']:,} CVEs from {c['n_cnas']} publishers against {ref_total:,} from "
+            f"{labels[-1]}: {c['top_phrase']} {c['verb']} all of {ref_label} — "
+            f"{c['cum']:,} CVEs from {c['pub_phrase']} against {ref_total:,} from "
             f"{c['ref_publishers']}  ·  every column hangs from one baseline at one scale"
         )
     else:

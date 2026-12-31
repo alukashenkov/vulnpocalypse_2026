@@ -901,9 +901,14 @@ hr.sep { border: none; border-top: 1px solid rgba(128,128,128,.28); margin: 2.5r
 figure { margin: 0; }
 figcaption { margin-bottom: 1rem; opacity: .82; line-height: 1.6; }
 /* Anchored jumps land below the top edge instead of flush against it. */
-section, figure { scroll-margin-top: 1.5rem; }
+section, figure, .outro { scroll-margin-top: 1.5rem; }
 a.permalink { margin-left: .35rem; text-decoration: none; opacity: .45; font-weight: 600; }
 a.permalink:hover, a.permalink:focus { opacity: 1; }
+code { font: .9em/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: .12em .35em; border-radius: 4px; background: rgba(128,128,128,.14); }
+.outro h2 { font-size: 1.35rem; margin: 0 0 .75rem; border-bottom: none; padding-bottom: 0; }
+.outro p { opacity: .9; line-height: 1.65; margin: .6rem 0; }
+.outro ul { margin: .75rem 0 0; padding-left: 1.3rem; opacity: .9; line-height: 1.65; }
+.outro li { margin: .55rem 0; }
 /* The jump list: one line per group, the charts run inline after its heading. */
 .chart-index { margin: 1.25rem 0 0; padding: 0; list-style: none; opacity: .9; font-size: .95rem; }
 .chart-index li { margin: .2rem 0; }
@@ -915,6 +920,29 @@ a { color: #3b82f6; }
 pre { overflow-x: auto; padding: 1rem; border: 1px solid rgba(128,128,128,.3); border-radius: 6px; background: rgba(128,128,128,.08); font-size: 12.5px; line-height: 1.45; }
 footer { margin-top: 3rem; color: #888; font-size: .85rem; border-top: 1px solid rgba(128,128,128,.3); padding-top: 1rem; }
 """
+
+
+_INLINE_MD_RE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*")
+
+
+def _inline_md(text):
+    """HTML-escape ``text`` while rendering inline `` `code` ``, ``**bold**``, and ``*italic*``."""
+    out = []
+    pos = 0
+    for m in _INLINE_MD_RE.finditer(text):
+        if m.start() > pos:
+            out.append(html.escape(text[pos:m.start()]))
+        code, bold, italic = m.groups()
+        if code is not None:
+            out.append(f"<code>{html.escape(code)}</code>")
+        elif bold is not None:
+            out.append(f"<strong>{html.escape(bold)}</strong>")
+        else:
+            out.append(f"<em>{html.escape(italic)}</em>")
+        pos = m.end()
+    if pos < len(text):
+        out.append(html.escape(text[pos:]))
+    return "".join(out)
 
 
 def _slugify(text):
@@ -988,7 +1016,7 @@ def build_site(results, out_dir):
                 + ">#</a>"
             )
             cap_html = (
-                f"<figcaption>{html.escape(c['caption'])}{permalink}</figcaption>\n    "
+                f"<figcaption>{_inline_md(c['caption'])}{permalink}</figcaption>\n    "
                 if c.get("caption")
                 else f'<figcaption class="blurb">{permalink}</figcaption>\n    '
             )
@@ -1000,9 +1028,41 @@ def build_site(results, out_dir):
                 f'<img src="{html.escape(os.path.basename(c["file"]))}" '
                 f'alt="{html.escape(label or r.title)} chart">\n  </figure>'
             )
+        outros = []
+        for sec in getattr(r, "outro_sections", ()):
+            sec_short = sec.get("anchor") or sec.get("heading", "section")
+            sec_anchor = html.escape(f"{_slugify(r.slug)}-{_slugify(sec_short)}")
+            sec_label = sec.get("label", "")
+            if sec_label:
+                link = f'<a href="#{sec_anchor}">{html.escape(sec_label)}</a>'
+                group = sec.get("group", "")
+                if jumps and jumps[-1][0] == group:
+                    jumps[-1][1].append(link)
+                else:
+                    jumps.append((group, [link]))
+            heading = sec.get("heading", "")
+            permalink = (
+                f'<a class="permalink" href="#{sec_anchor}" '
+                f'aria-label="Link to this section"'
+                + (f' title="{html.escape(heading)}"' if heading else "")
+                + ">#</a>"
+            )
+            parts = ['  <hr class="sep">', f'  <div class="outro" id="{sec_anchor}">']
+            if heading:
+                parts.append(f"    <h2>{_inline_md(heading)}{permalink}</h2>")
+            for para in sec.get("paragraphs", ()):
+                parts.append(f"    <p>{_inline_md(para)}</p>")
+            bullets = sec.get("bullets", ())
+            if bullets:
+                parts.append("    <ul>")
+                for b in bullets:
+                    parts.append(f"      <li>{_inline_md(b)}</li>")
+                parts.append("    </ul>")
+            parts.append("  </div>")
+            outros.append("\n".join(parts))
         index_sections.append(
             f'<section id="{html.escape(r.slug)}">\n'
-            f'  <p class="intro">{html.escape(r.blurb)}</p>\n'
+            f'  <p class="intro">{_inline_md(r.blurb)}</p>\n'
             + (
                 f'  <ul class="chart-index">\n'
                 + "\n".join(
@@ -1017,6 +1077,8 @@ def build_site(results, out_dir):
                 else ""
             )
             + "\n".join(figures)
+            + ("\n" + "\n".join(outros) if outros else "")
+            + ('\n  <hr class="sep">' if outros else "")
             + f'\n  <p><a href="tables.html#{html.escape(r.slug)}">View the full data tables &rarr;</a></p>\n'
             f"</section>"
         )

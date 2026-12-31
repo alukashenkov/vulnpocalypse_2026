@@ -308,201 +308,231 @@ CHART_GROUPS = {
 }
 
 MONTHLY_BLURB = (
-    "Welcome to the Vulnpocalypse. This is the counter I keep running in the "
-    "corner of the screen so I can watch the CVE pipeline lap every year that "
-    "came before it. Every chart here is one more angle on the same story: how "
-    "fast CVEs are being published, and how far ahead of the years before it "
-    "the current pace is running. Data is from the Vulners CVE archive. Grab a "
-    "coffee before you scroll."
+    "Welcome to the 2026 Vulnpocalypse, now officially in the books. What "
+    "started in January as a live counter in the corner of the screen ended up "
+    "recording the year the CVE pipeline lapped every record on the board, "
+    "broke six figures, and never looked back. The counter stops here on "
+    "December 31st; the wreckage stays up for reference. Data is from the "
+    "Vulners CVE archive — grab a stronger coffee before you scroll."
 )
 
-# Caption shown beneath each chart image (keyed by chart filename). Kept purely
-# descriptive of what the chart shows — no specific figures, dates, or trend
-# claims that would go stale as the data updates.
+# Caption shown above each chart image (keyed by chart filename).
 CHART_CAPTIONS = {
     "cve_monthly_stats_comparison_yearly_cumulative.png": (
-        "Five years, five lines, one very rude red one. The newest year crosses "
-        "the full-year totals of earlier years long before its own twelve months "
-        "are up, then keeps climbing like the finish line owed it money. Numbers "
-        "that took those years a whole year to reach, it reaches with months to "
-        "spare. The gap between the red line and the pack is not a rendering "
-        "glitch. That is just the tide coming in."
+        "Five years, five lines, one very rude red one. 2026 lapped 2022 in "
+        "May, 2023 in June, 2024 in July, and all of 2025 by mid-August — then "
+        "doubled 2025 in November, crossed six figures a week later, and "
+        "finished ahead of the previous three years combined. By December, a "
+        "single month was flirting with the entire full-year output of 2022. "
+        "That gap is not a rendering glitch; that was the tide coming in."
     ),
     "cve_monthly_stats_comparison_ytd_growth.png": (
-        "This is the speedometer, and the needle is pinned. The current year sits "
-        "well above the prior year's line and stays there. The two lines shook "
-        "hands once, early on, and have not spoken since."
+        "This was the speedometer, and by autumn the needle was bent against "
+        "the pin. 2026 shook hands with 2025's flat line once in early "
+        "February and never spoke to it again, ratcheting up quarter after "
+        "quarter until it exited December running five times faster than the "
+        "year before. Waiting for the curve to mean-revert turned out to be a "
+        "twelve-month hobby with no payoff."
     ),
     "cve_monthly_stats_comparison_daily_by_month.png": (
-        "The speedometer, taken apart one day at a time. Each panel is a month "
-        "and each bar is one day's worth of new CVEs, all on the same scale, so "
-        "a bar means the same number wherever it stands. Gray bars are weekends, "
-        "the only days the pipeline still slows down; the dashed yellow line is "
-        "the month's median day, and the number on top is its busiest day. Read "
-        "left to right and the floor rises, not just the spikes: an ordinary "
-        "weekday late in the year looks like a record day from its first months."
+        "The speedometer, taken apart one day at a time on one shared scale. "
+        "Read January to December and you see why this wasn't a couple of bulk "
+        "imports: the floor rose underneath the whole calendar until an "
+        "ordinary Q4 weekday routinely beat Q1's busiest day. Weekends (gray) "
+        "remained the only days vulnerability disclosure took a breath, while "
+        "Patch Tuesdays stacked skyscrapers on top of an already rising "
+        "baseline."
     ),
     "cve_monthly_stats_comparison_sankey_monthly.png": (
-        "The lines above tell you how fast; this one tells you who. The same "
-        "firehose, sliced by month and split by CNA, so you can watch the ribbons "
-        "swell. Every column hangs from the same line and is drawn to one scale, "
-        "so a height means the same number of CVEs wherever it sits: trace one "
-        "CNA's band across the months, or measure a handful of the newest month's "
-        "publishers against everything an earlier month managed. The dashed line "
-        "carries one whole month across the picture for exactly that — wherever "
-        "it crosses, everything above it is that month's worth of CVEs. This is "
-        'what "more of everything, from everyone" looks like when you actually '
-        "draw it."
-    ),
-    "cve_monthly_stats_comparison_active_cnas.png": (
-        "Before anyone starts guessing at year-end, a headcount. Every chart so "
-        "far counts CVEs; this one counts the publishers behind them. A CNA is "
-        "active in a month if it put out at least one CVE that month, and the "
-        "bar says how many did. The green slice is the ones turning up for the "
-        "first time this year, and the red line is the running tally of "
-        "distinct publishers since January 1st, which climbs by exactly that "
-        "slice every month. The grey ladder of floating bars above everything "
-        "is the whole roster as it grew through the year \u2014 each bar spans "
-        "from the CNAs listed on cve.org on the 1st of the month to the last "
-        "day, with the next month starting where the previous one ended "
-        "(dashed for the incomplete month's current count), and the green share "
-        "and n/m count above each rung show how many of that month's newly "
-        "onboarded CNAs actually published a CVE during the year \u2014 so "
-        "the gap between it and the red line is the publishers that have been "
-        "silent all year. Two things to read. The "
-        "bars barely move while the CVE counts keep climbing, so the extra "
-        "volume is the same crowd "
-        "publishing more, not a crowd that doubled. And the red line never "
-        "flattens \u2014 there is always one more publisher that was quiet until "
-        "now, which is the part the projections below have to live with."
+        "The lines above tell you how fast; the ribbons tell you who to blame. "
+        "Follow the dashed yellow line carrying all of January across the "
+        "picture: in December, the single most active CNA nearly outpublished "
+        "all of January on its own — one publisher almost matching what 172 "
+        "publishers put out together in month one. And so much for "
+        '*"it\'s just Linux and WordPress plugins"* — WordPress\'s share of the '
+        "pie actually shrank in half while research aggregators, major "
+        'enterprise vendors, browsers, and a 250-publisher `"Others"` tail all '
+        "expanded at once, leaving MITRE's CNA of Last Resort as the lone "
+        "giant going in reverse."
     ),
     "cve_monthly_stats_comparison_incomplete_month.png": (
-        "Down from the whole year to a single window. Three snapshots of the exact "
-        "same slice of the calendar, lined up side "
-        "by side: this month so far in the middle, the same days of last month on "
-        "the left, and the same stretch a year ago on the right. Same window, "
-        "three different levels of pain. It answers two questions at a glance, "
-        "whether the current month is already outrunning the one before it, and "
-        "how much further ahead of last year the whole pipeline has drifted. The "
-        "current column is rarely the short one."
+        "The December curtain call, boxed in on both sides: November on the "
+        "left, December in the middle, and the previous December on the right. "
+        "Instead of winding down for the holidays, December outran November to "
+        "clear twenty thousand CVEs for the first time — landing roughly four "
+        "times higher than the exact same month a year earlier. Quiet December "
+        "is officially folklore."
+    ),
+    "cve_monthly_stats_comparison_active_cnas.png": (
+        "Before blaming a crowd twice the size, check the headcount. The CVE "
+        "Program onboarded over a hundred new partners this year (the grey "
+        "ladder up top) and more than three-quarters of the entire roster "
+        "published at least once (the red line), yet monthly active publishers "
+        "grew by about half while monthly CVE output grew nearly fivefold. "
+        "Federation brought plenty of new voices onto the stage, and the "
+        "regulars turned their amplifiers up to eleven."
     ),
     "cve_monthly_stats_comparison_projection.png": (
-        "Two ways to guess where this ends, and neither one lets you sleep. One "
-        "line runs the current rate forward; the other draws the rounder "
-        "baseline. Both land well above where the prior year finished, which "
-        "already reads like the good old days. The asterisks mean projection. The "
-        "slope means call the cavalry."
-    ),
-    "cve_monthly_stats_comparison_exploitation_trends.png": (
-        "The pile outgrows the people reading it. Does the part attackers "
-        "actually use grow with it? Three counts, one panel each: every CVE "
-        "published in a month, the CVEs CISA added to its Known Exploited "
-        "Vulnerabilities catalog that month, and every CVE Vulners has seen "
-        "exploited in the wild, KEV included. Neither exploited count goes by "
-        "publication date: a KEV entry lands in the month CISA added it, and "
-        "an exploited CVE in the month its first source saw it exploited (or "
-        "CISA added it, if that came first), however old the CVE is. Sources "
-        "sometimes backdate that first sighting, so recent months can still "
-        "grow. The window is the last three years and rolls forward a "
-        "month at a time; the month still running trails off to a hollow "
-        "marker and stays out of the fit until it closes. Each "
-        "panel is a log axis spanning the same ratio, so a "
-        "doubling is the same height in all three and the slopes compare "
-        "directly. The dashed line is the series' growth trend, fitted so a few "
-        "wild months cannot drag it around, and the title gives each one as a "
-        "yearly rate. The shaded band is how far an ordinary month strays from "
-        "it; a ringed month strayed further, and a run of them at the end is a "
-        "series outgrowing its own trend. KEV sits straight under publications "
-        "so those two slopes can be read side by side. Read the slopes, not the "
-        "heights."
-    ),
-    "cve_monthly_stats_comparison_exploitation_sankey.png": (
-        "The slopes say how fast exploitation grows; they do not say how old the "
-        "CVEs being exploited are. This turns the same events around. On the "
-        "right is every month of the year so far, split into the CVEs CISA added "
-        "to KEV that month (blue) and the ones first seen exploited that month "
-        "that CISA did not list (red). On the left is when those same CVEs were "
-        "published: this year month by month, then last year, the year before, "
-        "the four years before that, and everything older. The ribbons wear the "
-        "publication period's colour, so green is this year's own CVEs and the "
-        "yellow, orange, purple and gray are older debts coming due. A CVE first "
-        "seen in one month and KEV-listed in a later one shows up in both, so "
-        "the unit is an event, not a CVE, and the month still running is drawn "
-        "lighter on both sides. Read how much of each month's block is green, "
-        "and how much of that green comes from the month itself or the one "
-        "right before it: the title puts a number on that gap, and on the share "
-        "that waited more than a year. Then look at the thin ribbon at the very "
-        "top: CVEs exploited while their IDs are still only reserved, with no "
-        "published record to read. That queue is next."
+        "Frozen at year-end, the projection chart becomes a polite memorial to "
+        "mid-year forecasting. In early June, our green 100k baseline looked "
+        "alarmist. Then the second half arrived and made optimists out of "
+        "everyone, overshooting even that 100k curve by nearly thirty thousand "
+        "CVEs. The asterisks meant projection; the red line meant call the "
+        "cavalry."
     ),
     "cve_monthly_stats_comparison_nvd_status_yearly.png": (
-        "Counting is one thing; looking is another. Every CVE published carries an "
-        "NVD status that says how far the analysts got with it, and this stacks a "
-        "year's worth of them into one bar. The blue is what NVD has actually "
-        "analysed. The gray at the top is Deferred: waved through without a look. "
-        "The warm colors are the queue, everything still waiting its turn. Watch "
-        "how the bars grow, and watch how much of each new bar is anything other "
-        "than blue."
+        "Counting CVEs is easy; reading them all is where the wheels came off. "
+        "Give NVD credit for raw effort — its blue analyzed slice actually "
+        "grew big enough in 2026 to have covered every single CVE published in "
+        "2025. Against 2026's flood, though, that record throughput covered "
+        "barely three in eight disclosures, leaving nearly eighty thousand "
+        "records either stuck in the warm intake queue or stamped `Deferred` "
+        "and waved through without a look."
     ),
     "cve_monthly_stats_comparison_nvd_status_weekly.png": (
-        "The same statuses, week by week, full weeks only. The top chart is the "
-        "raw count, so the spikes are the weeks that hurt. The bottom chart "
-        "squeezes every week to the same height, so what is left is the mix: how "
-        "much of each week's output got analysed, how much was deferred, and how "
-        "much is still sitting in the queue. When the warm band grows, "
-        "the backlog is growing faster than the analysts."
+        "The same NVD statuses week by week show the exact moment fixed human "
+        "bandwidth met vertical supply. Through spring, blue still held half "
+        "to two-thirds of the weekly stack; once late-summer weeks climbed "
+        "past three to six thousand disclosures, the analyzed band got "
+        "squeezed toward the floor while gray deferrals and warm backlog "
+        "swallowed the rest."
     ),
     "cve_monthly_stats_comparison_nvd_status_by_cna.png": (
-        "Same statuses, third cut: whose CVEs they are. Every CVE published since "
-        "the first of January through the last full week, grouped by the CNA that "
-        "issued it, one bar per publisher, as long as its volume. The fifteen "
-        "biggest publishers get a row of their own; everyone else shares the top "
-        "one. The numbers inside a bar are that publisher's own mix in percent. "
-        "Blue is what NVD analysed, gray is what it deferred without a look, "
-        "and the warm colors are the queue. Read down the gray: some publishers "
-        "are waved through almost wholesale, others barely at all. Read down the "
-        "warm colors to see whose backlog it actually is."
+        "Whose CVEs still got read, and whose got waved through? NVD didn't "
+        "drown evenly — it triaged into two very different worlds. Flagship "
+        "commercial OS, enterprise, and browser vendors kept their bars "
+        "overwhelmingly blue; high-volume aggregators and WordPress CNAs went "
+        "almost straight to gray `Deferred`; and Linux and Red Hat ended the "
+        "year accounting for massive slabs of the warm waiting room."
     ),
     "cve_monthly_stats_comparison_nvd_unanalyzed_enrichment_by_cna.png": (
-        "And when NVD has not analysed a CVE — deferred or still sitting in the "
-        "queue — what enrichment did the CVE Program itself actually ship? This "
-        "takes the same full-weeks window since the first of January, keeps only "
-        "the CVEs NVD has not analysed (excluding Analyzed, Modified, Rejected, "
-        "and Reserved), and ranks the fifteen biggest publishers by that "
-        "unanalyzed volume with everyone else pooled at the top. Each column "
-        "measures the share of a CNA's unanalyzed records carrying CVSS, CWE, or "
-        "CPE provided by either the CNA itself (solid) or an ADP such as CISA "
-        "Vulnrichment where the CNA left the field blank (hatched). Dashed lines "
-        "mark the average across all unanalyzed CVEs. Read across the three "
-        "columns to see where CNA and ADP enrichment fills the NVD gap — and "
-        "where it falls short."
+        "When NVD doesn't touch nearly eighty thousand CVEs, does federated "
+        "enrichment pick up the tab? Two columns say yes and the third walks "
+        "out on the check. Between CNAs (solid) and ADPs like CISA "
+        "Vulnrichment (hatched), unanalyzed records still shipped with "
+        "near-universal CVSS and CWE coverage outside the Linux kernel — and "
+        "then fell off a cliff on CPE, where major open-source and web "
+        "publishers shipped zero product strings and ADPs added none. Only one "
+        "in four unanalyzed CVEs carried all three."
+    ),
+    "cve_monthly_stats_comparison_exploitation_trends.png": (
+        "The CVE pile nearly tripled; attacker bandwidth did not. On matched "
+        "log axes where a doubling is the same height everywhere, publications "
+        "tore clean through the roof of their trend band from August onward, "
+        "while CISA KEV hugged its old statistical corridor right up until a "
+        "December spike. Broader wild-exploitation feeds broke above their "
+        "own band across Q4, reminding everyone that attackers track more than "
+        "KEV — even if paperwork still outgrows weaponization by orders of "
+        "magnitude."
+    ),
+    "cve_monthly_stats_comparison_exploitation_sankey.png": (
+        "The trends show how fast exploitation grew; these ribbons show how "
+        "little warning it gave. Nearly half of 2026's exploitation events hit "
+        "CVEs published that very month or the month before (bright green), "
+        "mocking every 60-day patching SLA ever written — while almost a "
+        "quarter reached back into bugs more than a year old, collecting "
+        "interest on old debt. And at the very top sits everyone's favorite "
+        "edge case: a handful of CVEs exploited in the wild while their IDs "
+        "were still `Reserved`, with no published record to read."
     ),
     "cve_monthly_stats_comparison_candidate_track.png": (
-        "And here is the part nobody counts. These are CVE IDs already reserved "
-        "but not yet published — the queue behind the curtain, the storm still out "
-        "at sea, none of it counted in the numbers above. Each row is a source "
-        "feeding that backlog; each column is a month; the brighter the cell, the "
-        "more reserved CVEs that source touched. Read a column to see who's driving "
-        "the month, and watch the rows: a band that sits dark and then suddenly "
-        "lights up is a new source arriving — the next wave forming before it "
-        "breaks. Whatever the rest of this page frightened you with, it hasn't "
-        "counted these yet."
+        "And just in case six figures wasn't enough, here is the queue behind "
+        "the curtain that didn't make the 2026 published count at all. Nearly "
+        "two thousand reserved-but-unpublished 2026 CVE IDs already surfaced "
+        "across distro trackers, advisories, and scanners — swelling past five "
+        "hundred touched candidates in December alone. Whatever 2027 brings on "
+        "its own, 2026 left plenty of stragglers on its doorstep."
     ),
 }
 
-# The three-column comparison chart loses its "so far" framing on a run where the
-# anchor month has closed (the 1st of the following month): all three columns are
-# whole months then, so the caption is swapped for this one.
-COMPLETE_MONTH_CAPTION = (
-    "Down from the whole year to a single window. The month that just closed, "
-    "boxed in on both sides: the finished month in "
-    "the middle, the month before it on the left, and the same month a year ago "
-    "on the right. Three whole months, nothing clipped to match, nothing still "
-    "to come in. It answers two questions at a glance, whether the month that "
-    "just ended outran the one before it, and how much further ahead of last "
-    "year the whole pipeline has drifted. The middle column is rarely the short "
-    "one."
-)
+COMPLETE_MONTH_CAPTION = CHART_CAPTIONS["cve_monthly_stats_comparison_incomplete_month.png"]
+
+MONTHLY_OUTRO_SECTIONS = [
+    {
+        "anchor": "takeaways",
+        "label": "Takeaways",
+        "group": "Beyond the count",
+        "heading": "Takeaways From 2026",
+        "bullets": [
+            (
+                "**20,000 a month is the new weather, not a freak storm.** 2026 "
+                "didn't spike and cool off — it climbed a four-quarter staircase "
+                "and stayed upstairs, which means cruising flat at December's "
+                "pace puts 2027 north of 200,000 CVEs (and makes Q1 2027 YoY "
+                "percentages look terrifying even if nothing accelerates)."
+            ),
+            (
+                '**"It\'s just Linux and WordPress" officially expired.** '
+                "WordPress's share of the pie was cut in half and MITRE's CNA of "
+                "Last Resort actually shrank, while 448 active publishers — "
+                "aggregators, enterprise giants, open-source projects, and a "
+                '30k+ `"Others"` long tail — all hit the gas together.'
+            ),
+            (
+                "**NVD hit a human ceiling, and CPE is the hole in the lifeboat.** "
+                "NVD analyzed enough CVEs in 2026 to have covered 100% of 2025 "
+                "and still missed more than three-fifths of the year; CNAs and "
+                "CISA Vulnrichment rescued CVSS and CWE, but two-thirds of "
+                "unanalyzed records shipped without CPEs — starving any scanner "
+                "still chained to NVD product matching."
+            ),
+            (
+                '**"Patch everything above CVSS 7.0" died of math.** Disclosure '
+                "volume decoupled from CISA KEV, yet half of all real-world "
+                "exploitation struck bugs less than a month old (and a quarter "
+                "hit year-old debt): exploit-led triage for fresh threats and "
+                "bulk lifecycle updates for everything else are the only game "
+                "left."
+            ),
+            (
+                "**Linear forecasts missed, and the chamber is already loaded.** "
+                "Mid-year projections were left in the dust by autumn, tens of "
+                "thousands of 2026 CVEs are still sitting in NVD's intake queue, "
+                "and nearly two thousand reserved 2026 candidate IDs are already "
+                "circulating in the wild waiting to become 2027's opening act."
+            ),
+        ],
+    },
+    {
+        "anchor": "2027",
+        "label": "2027",
+        "group": "Beyond the count",
+        "heading": "Next Up: Vulnpocalypse 2027",
+        "paragraphs": [
+            (
+                "This 2026 page freezes after December 31st as a permanent "
+                "snapshot, and a redesigned tracker will pick up the story for "
+                "the new year — **stay tuned for Vulnpocalypse 2027**."
+            ),
+            (
+                '2026 answered *"how fast can the counter spin?"*; 2027 asks '
+                "**what comes after a fourfold baseline reset — plateau, second "
+                "wave, or ecosystem indigestion?** Built to work from day one "
+                "without falling for Q1's year-over-year optical illusion, the "
+                "new page tracks three live signals:"
+            ),
+        ],
+        "bullets": [
+            (
+                "**Momentum & breakout movers** — is December's ~600–700/day exit "
+                "pace holding, climbing higher, or cooling off, and which CNAs "
+                "(including sudden breakouts outside the Top 15) are actually "
+                "moving the needle over a rolling 30-day window?"
+            ),
+            (
+                "**Pipeline digestion** — with NVD leaving three-fifths of "
+                "disclosures unanalyzed, are CNAs and ADPs closing the "
+                "self-enrichment gap (especially on CPE), or is the blind spot "
+                "growing?"
+            ),
+            (
+                "**Signal vs. flood** — does real-world exploitation (`CISA KEV` "
+                "and wild sightings) stay decoupled from raw CVE volume, and how "
+                "old are the bugs attackers actually reach for?"
+            ),
+        ],
+    },
+]
 
 # ── Shared chart palette ─────────────────────────────────────────────────────
 # The series colours of every non-Sankey chart. #FF4757 is the anchor and is
@@ -3493,25 +3523,45 @@ def _prep_sankey_flow(stats, partial_stats, top_names, anchor_date, anchor_month
     # month-ordered chart, where the N it names is the N you can see.
     callout = None
     if show_ref:
+        month_leaders = sorted(
+            (c for c, v in anchor_data.items() if v > 0),
+            key=lambda c: (-anchor_data[c], ytd_rank.get(c, len(ytd_rank)), c),
+        )[:len(top_names)]
         cum = 0
         n_cnas = 0
         running = 0
-        for i, name in enumerate(anchor_order, 1):
-            running += raw_data[-1][name]
+        for i, name in enumerate(month_leaders, 1):
+            running += anchor_data[name]
             if n_cnas == 0 or abs(running - ref_total) < abs(cum - ref_total):
                 cum, n_cnas = running, i
             if running >= ref_total:
                 break
         ref_publishers = sum(1 for v in stages[ref_idx]["data"].values() if v > 0)
         pct = round(cum / ref_total * 100)
-        verb = (
-            "out-publish" if pct >= 102 else
-            "match" if pct >= 98 else
-            "nearly match"
-        )
+        top_phrase = "the top CNA alone" if n_cnas == 1 else f"the top {n_cnas} CNAs alone"
+        pub_phrase = "1 publisher" if n_cnas == 1 else f"{n_cnas} publishers"
+        if cum > ref_total:
+            ahead = cum - ref_total
+            verb = "outpublishes" if n_cnas == 1 else "outpublish"
+            tail = (
+                f"{ahead:,} more ({pct}% of {ref_label})"
+                if pct >= 102
+                else f"{ahead:,} more than all of {ref_label}"
+            )
+        elif cum == ref_total:
+            verb = "matches" if n_cnas == 1 else "match"
+            tail = f"100% of {ref_label}'s total"
+        else:
+            verb = "nearly matches" if n_cnas == 1 else "nearly match"
+            tail = (
+                f"just {ref_total - cum:,} shy of {ref_label}"
+                if pct >= 100
+                else f"{pct}% of {ref_label}'s total"
+            )
         callout = {
             "cum": cum, "n_cnas": n_cnas, "ref_publishers": ref_publishers,
-            "pct": pct, "verb": verb,
+            "pct": pct, "verb": verb, "top_phrase": top_phrase,
+            "pub_phrase": pub_phrase, "tail": tail,
         }
 
     return {
@@ -3891,19 +3941,15 @@ def plot_custom_sankey_flow(
     # curve leaves empty. How many of the newest month's top CNAs it takes to
     # cover an entire earlier month is read off the same numbers the chart is
     # drawn from, so it can never drift from what is on screen.
-    #
-    # It belongs to the month-ordered chart. The count it names is the newest
-    # month's top N, so it can only be *pointed at* where the stack is in that
-    # month's order — on the year-ordered chart the N lanes it names are not the
-    # N lanes at the top, and the reader has no way to check the sentence
-    # against the picture. The number is the same either way (see
-    # ``_prep_sankey_flow``); only the drawing moved.
-    if show_ref and rank_by == "anchor_month":
+    if show_ref:
         cum = p["callout"]["cum"]
         n_cnas = p["callout"]["n_cnas"]
         ref_publishers = p["callout"]["ref_publishers"]
         pct = p["callout"]["pct"]
         verb = p["callout"]["verb"]
+        top_phrase = p["callout"]["top_phrase"]
+        pub_phrase = p["callout"]["pub_phrase"]
+        tail = p["callout"]["tail"]
         # The callout lives in the empty wedge under the growth curve. Early in
         # the year there is no wedge yet, and text dropped there would land on
         # the bands — so it is drawn only where the picture's own floor, the
@@ -3914,10 +3960,7 @@ def plot_custom_sankey_flow(
         # "match") pulled one more column into the test and dropped the
         # paragraph from a picture with room to spare. The headline is measured
         # where it stands, and the floor is the same curve drawn above, sampled.
-        head = (
-            f"{stage_labels[-1]}: the top {n_cnas} CNAs alone "
-            f"{verb} all of {ref_label}"
-        )
+        head = f"{stage_labels[-1]}: {top_phrase} {verb} all of {ref_label}"
         head_txt = ax.text(
             0.04 * x_in, _SANKEY_CALLOUT_Y + 26, head,
             ha="left", va="bottom", color="#FFFFFF", fontsize=25,
@@ -3943,8 +3986,8 @@ def plot_custom_sankey_flow(
         room = bool(under.any()) and floor_y[under].min() > bb.y1 + _SANKEY_CALLOUT_CLEAR
         if room and cum >= _SANKEY_ALMOST * ref_total and n_cnas < len(sorted_top_names):
             body = (
-                f"{cum:,} CVEs from {n_cnas} publishers, against {ref_total:,} "
-                f"from {ref_publishers} in {ref_label} — {pct}% of the month.\n"
+                f"{cum:,} CVEs from {pub_phrase}, against {ref_total:,} "
+                f"from {ref_publishers} in {ref_label} — {tail}.\n"
                 f"The dashed line is {ref_label}'s entire month, carried across "
                 f"every column — wherever it\ncrosses, everything above it is "
                 f"one {ref_label} of CVEs."
@@ -4911,91 +4954,24 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
             zorder=1
         )
 
-    # The FIRST mid-year forecast as a dashed finish line, labelled above its
-    # right end where the top-right of the chart is clear until the current
-    # year's curve gets there.
+    # Dashed finish lines: FIRST mid-year forecast, 2× previous year, 100k, and
+    # the active "full 2022 in one month" target when in view.
     forecast_total = p["forecast_total"]
-    ax.hlines(
-        y=forecast_total,
-        xmin=ref_dates[0],
-        xmax=guide_xmax,
-        color="#FFFFFF",
-        linestyle="--",
-        linewidth=1.5,
-        alpha=0.6,
-        zorder=1
-    )
-    ax.annotate(
-        f"{forecast_total:,}  {p['forecast_label']}",
-        xy=(guide_xmax, forecast_total),
-        xytext=(0, 6),
-        textcoords="offset points",
-        ha="right",
-        va="bottom",
-        fontsize=12,
-        fontweight="bold",
-        color="#FFFFFF",
-        zorder=2
-    )
-    # Twice the previous year's total, labelled the same way.
+    forecast_info = p["forecast_info"]
     goal_total = p["goal_total"]
-    ax.hlines(
-        y=goal_total,
-        xmin=ref_dates[0],
-        xmax=guide_xmax,
-        color="#FFFFFF",
-        linestyle="--",
-        linewidth=1.5,
-        alpha=0.6,
-        zorder=1
-    )
-    # Once the curve has crossed, it runs on through the label's place at the
-    # right end, so the label moves to just left of the crossing star, above
-    # the line, where the curve is still below it.
-    goal_hit = p["goal_info"]
-    ax.annotate(
-        f"{goal_total:,}  {p['goal_label']}",
-        xy=(goal_hit["cross_x"] if goal_hit else guide_xmax, goal_total),
-        xytext=(-18 if goal_hit else 0, 6),
-        textcoords="offset points",
-        ha="right",
-        va="bottom",
-        fontsize=12,
-        fontweight="bold",
-        color="#FFFFFF",
-        zorder=2
-    )
-    # The 100,000 tier, drawn and labelled the same way. The label is short
-    # enough to stay at the right end: by December the curve is past it.
+    goal_info = p["goal_info"]
     round_total = p["round_total"]
-    ax.hlines(
-        y=round_total,
-        xmin=ref_dates[0],
-        xmax=guide_xmax,
-        color="#FFFFFF",
-        linestyle="--",
-        linewidth=1.5,
-        alpha=0.6,
-        zorder=1
-    )
-    ax.annotate(
-        f"{round_total:,}",
-        xy=(guide_xmax, round_total),
-        xytext=(0, 6),
-        textcoords="offset points",
-        ha="right",
-        va="bottom",
-        fontsize=12,
-        fontweight="bold",
-        color="#FFFFFF",
-        zorder=2
-    )
-    # Full 2022 in one month finish line, shown once 2026 YTD is within 95% of it.
+    round_info = p["round_info"]
     month_2022_total = p["month_2022_total"]
     month_2022_info = p["month_2022_info"]
-    if p["month_2022_show"] and month_2022_total:
+    month_2022_show = p["month_2022_show"] and bool(month_2022_total)
+
+    white_levels = [forecast_total, goal_total, round_total]
+    if month_2022_show:
+        white_levels.append(month_2022_total)
+    for lvl in white_levels:
         ax.hlines(
-            y=month_2022_total,
+            y=lvl,
             xmin=ref_dates[0],
             xmax=guide_xmax,
             color="#FFFFFF",
@@ -5003,18 +4979,6 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
             linewidth=1.5,
             alpha=0.6,
             zorder=1
-        )
-        ax.annotate(
-            f"{month_2022_total:,}  {p['month_2022_label']}",
-            xy=(month_2022_info["cross_x"] if month_2022_info else guide_xmax, month_2022_total),
-            xytext=(-18 if month_2022_info else 0, 6),
-            textcoords="offset points",
-            ha="right",
-            va="bottom",
-            fontsize=12,
-            fontweight="bold",
-            color="#FFFFFF",
-            zorder=2
         )
 
     ax.grid(True, color="#444444", linestyle="--", alpha=0.5)
@@ -5039,169 +5003,8 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
         ax.spines[spine].set_color("#777777")
     ax.tick_params(colors="#CCCCCC", labelsize=13)
 
-    # Add legend
-    # Opaque, so the 2× line running under it does not show through.
+    # Opaque, so the finish lines running under it do not show through.
     legend = ax.legend(loc="upper left", facecolor="#262626", edgecolor="#444444", fontsize=13, framealpha=1.0)
-
-    # Crossover stars + annotations for years 2026 has actually surpassed. These
-    # come last: the callouts are measured against the legend and the axes
-    # transform, so both must already be final.
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    legend_bbox = legend.get_window_extent(renderer)
-    for info in surpassed_info:
-        prev_y = info["prev_year"]
-        # Plot crossover star marker at the exact 2026 x guide intersection
-        ax.plot(
-            info["cross_x"],
-            info["cross_y"],
-            marker="*",
-            color="#FFBB33",
-            markersize=14,
-            markeredgecolor="#FFFFFF",
-            zorder=5
-        )
-
-        # Offset the callout up and to the left: a uniform offset keeps the arrow
-        # lines parallel and prevents them from crossing. A high crossing lands
-        # that box under the upper-left legend, so it flips to the clear space on
-        # the right instead (mirroring the arc so the arrow still bows outward).
-        ann = ax.annotate(
-            f"Surpassed {prev_y} Total on {info['short_date_str']}",
-            xy=(info["cross_x"], info["cross_y"]),
-            xytext=(-50, 35),
-            textcoords="offset points",
-            ha="right",
-            va="bottom",
-            fontsize=12,
-            fontweight="bold",
-            color="#FFFFFF",
-            bbox=dict(boxstyle="round,pad=0.4", fc="#262626", ec=colors[prev_y], alpha=0.9, lw=1.5),
-            arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=0.2", color=colors[prev_y], lw=1.5)
-        )
-        # Pad the measured text box to cover the rounded bbox drawn around it.
-        if ann.get_window_extent(renderer).expanded(1.08, 1.25).overlaps(legend_bbox):
-            ann.xyann = (50, 35)
-            ann.set_horizontalalignment("left")
-            ann.arrow_patch.set_connectionstyle("arc3,rad=-0.2")
-
-    # The forecast passed: a star on its line and the date in a callout below
-    # and to the right, clear of the line's label (above it) and of the
-    # earlier years' callouts (above-left of their stars).
-    forecast_info = p["forecast_info"]
-    if forecast_info:
-        ax.plot(
-            forecast_info["cross_x"],
-            forecast_info["cross_y"],
-            marker="*",
-            color=CUMULATIVE_MARK_STAR,
-            markersize=18,
-            markeredgecolor="#FFFFFF",
-            zorder=6
-        )
-        ann = ax.annotate(
-            f"Passed {forecast_total:,} forecast on {forecast_info['short_date_str']}",
-            xy=(forecast_info["cross_x"], forecast_info["cross_y"]),
-            xytext=(40, -45),
-            textcoords="offset points",
-            ha="left",
-            va="top",
-            fontsize=12,
-            fontweight="bold",
-            color="#FFFFFF",
-            bbox=dict(boxstyle="round,pad=0.4", fc="#262626", ec="#FFFFFF", alpha=0.9, lw=1.5),
-            arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=0.2", color="#FFFFFF", lw=1.5),
-            zorder=6
-        )
-        # A late crossing would push the box past the right edge (and widen the
-        # saved figure); it then goes below-left instead.
-        if ann.get_window_extent(renderer).x1 > ax.get_window_extent(renderer).x1:
-            ann.xyann = (-40, -45)
-            ann.set_horizontalalignment("right")
-            ann.arrow_patch.set_connectionstyle("arc3,rad=-0.2")
-
-    # 2× the previous year reached: a bigger star on the line and its date in a callout,
-    # below the line so it never meets the line's own label above it.
-    goal_info = p["goal_info"]
-    if goal_info:
-        ax.plot(
-            goal_info["cross_x"],
-            goal_info["cross_y"],
-            marker="*",
-            color=CUMULATIVE_MARK_STAR,
-            markersize=22,
-            markeredgecolor="#FFFFFF",
-            zorder=6
-        )
-        ann = ax.annotate(
-            f"Reached {p['goal_label']} on {goal_info['short_date_str']}",
-            xy=(goal_info["cross_x"], goal_info["cross_y"]),
-            xytext=(-50, -45),
-            textcoords="offset points",
-            ha="right",
-            va="top",
-            fontsize=12,
-            fontweight="bold",
-            color="#FFFFFF",
-            bbox=dict(boxstyle="round,pad=0.4", fc="#262626", ec=CUMULATIVE_MARK_STAR, alpha=0.9, lw=1.5),
-            arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=-0.2", color=CUMULATIVE_MARK_STAR, lw=1.5),
-            zorder=6
-        )
-
-    # 100,000 reached: the same star, its callout above-left, in the space
-    # between the line and the top of the axes, clear of the 2× callout below.
-    round_info = p["round_info"]
-    if round_info:
-        ax.plot(
-            round_info["cross_x"],
-            round_info["cross_y"],
-            marker="*",
-            color=CUMULATIVE_MARK_STAR,
-            markersize=22,
-            markeredgecolor="#FFFFFF",
-            zorder=6
-        )
-        ax.annotate(
-            f"Reached {round_total:,} on {round_info['short_date_str']}",
-            xy=(round_info["cross_x"], round_info["cross_y"]),
-            xytext=(-60, 10),
-            textcoords="offset points",
-            ha="right",
-            va="bottom",
-            fontsize=12,
-            fontweight="bold",
-            color="#FFFFFF",
-            bbox=dict(boxstyle="round,pad=0.4", fc="#262626", ec=CUMULATIVE_MARK_STAR, alpha=0.9, lw=1.5),
-            arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=-0.2", color=CUMULATIVE_MARK_STAR, lw=1.5),
-            zorder=6
-        )
-
-    # Full 2022 in one month reached: star on the line, callout below-left so it
-    # stays clear of the line's label above and the 100,000 callout well below.
-    if p["month_2022_show"] and month_2022_info:
-        ax.plot(
-            month_2022_info["cross_x"],
-            month_2022_info["cross_y"],
-            marker="*",
-            color=CUMULATIVE_MARK_STAR,
-            markersize=22,
-            markeredgecolor="#FFFFFF",
-            zorder=6
-        )
-        ax.annotate(
-            f"Full 2022 in {p['month_2022_month']} on {month_2022_info['short_date_str']}",
-            xy=(month_2022_info["cross_x"], month_2022_info["cross_y"]),
-            xytext=(-50, -35),
-            textcoords="offset points",
-            ha="right",
-            va="top",
-            fontsize=12,
-            fontweight="bold",
-            color="#FFFFFF",
-            bbox=dict(boxstyle="round,pad=0.4", fc="#262626", ec=CUMULATIVE_MARK_STAR, alpha=0.9, lw=1.5),
-            arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=-0.2", color=CUMULATIVE_MARK_STAR, lw=1.5),
-            zorder=6
-        )
 
     plt.figtext(
         0.5,
@@ -5214,8 +5017,333 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
         fontweight="bold"
     )
 
+    # Finalize axes geometry BEFORE measuring/placing finish-line labels and
+    # star callouts so display-space collision checks match the saved figure.
     plt.tight_layout(rect=[0, 0.03, 1, 0.98])
     _pin_axes_height(fig, ax, _CUM_AXES_TOP_IN, _CUM_AXES_BOTTOM_IN)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    ax_bbox = ax.get_window_extent(renderer)
+    legend_bbox = legend.get_window_extent(renderer)
+    pt_to_px = fig.dpi / 72.0
+
+    from matplotlib.patches import ConnectionStyle
+    from matplotlib.transforms import Bbox
+
+    # Sample plotted curves densely in display space so callout boxes never sit
+    # over a data line.
+    curve_paths = []
+    for y in ["2022", "2023", "2024", "2025", "2026"]:
+        if not dates_series[y]:
+            continue
+        xs = mdates.date2num(dates_series[y])
+        ys = np.asarray(cumulative_series[y], float)
+        pts = ax.transData.transform(np.column_stack([xs, ys]))
+        dense = [pts[0]]
+        for a_pt, b_pt in zip(pts[:-1], pts[1:]):
+            n_seg = max(2, int(np.hypot(*(b_pt - a_pt)) / 3))
+            dense.extend(a_pt + (b_pt - a_pt) * t for t in np.linspace(0, 1, n_seg)[1:])
+        curve_paths.append(np.array(dense))
+
+    def _curves_hit_box(bb):
+        return any(
+            ((pts[:, 0] >= bb.x0) & (pts[:, 0] <= bb.x1) & (pts[:, 1] >= bb.y0) & (pts[:, 1] <= bb.y1)).any()
+            for pts in curve_paths
+        )
+
+    all_stars = [(info["cross_x"], info["cross_y"], 14) for info in surpassed_info]
+    for hit_info, msize in [
+        (forecast_info, 18),
+        (goal_info, 22),
+        (round_info, 22),
+        (month_2022_info if month_2022_show else None, 22),
+    ]:
+        if hit_info:
+            all_stars.append((hit_info["cross_x"], hit_info["cross_y"], msize))
+
+    star_bboxes = []
+    for sx, sy, msize in all_stars:
+        px, py = ax.transData.transform((mdates.date2num(sx), sy))
+        r_px = 0.55 * msize * pt_to_px
+        star_bboxes.append(Bbox.from_extents(px - r_px, py - r_px, px + r_px, py + r_px))
+
+    # Place finish-line labels: move left of the crossing star once crossed so
+    # the curve and star never slice through the text, and flip below the line
+    # when another finish line sits immediately above it (e.g. 2× 2025 vs 100k).
+    sorted_levels = sorted(set(white_levels))
+
+    def _has_close_upper_line(lvl):
+        y_px = ax.transData.transform((0, lvl))[1]
+        for other in sorted_levels:
+            if other > lvl and (ax.transData.transform((0, other))[1] - y_px) < 30 * pt_to_px:
+                return True
+        return False
+
+    line_label_bboxes = []
+
+    def _place_finish_label(level, text, hit_info, prefer_right_even_if_crossed=False):
+        below = _has_close_upper_line(level)
+        va = "top" if below else "bottom"
+        dy = -6 if below else 6
+        ann = ax.annotate(
+            text,
+            xy=(guide_xmax, level),
+            xytext=(0, dy),
+            textcoords="offset points",
+            ha="right",
+            va=va,
+            fontsize=12,
+            fontweight="bold",
+            color="#FFFFFF",
+            zorder=2,
+        )
+        if hit_info and not prefer_right_even_if_crossed:
+            ann.xy = (hit_info["cross_x"], level)
+            ann.set_position((-18, dy))
+            ann.set_ha("right")
+            bb = ann.get_window_extent(renderer)
+            if bb.x0 < ax_bbox.x0 + 8 * pt_to_px or bb.overlaps(legend_bbox.padded(4 * pt_to_px)):
+                ann.xy = (ref_dates[0], level)
+                ann.set_position((8, dy))
+                ann.set_ha("left")
+        elif hit_info and prefer_right_even_if_crossed:
+            bb = ann.get_window_extent(renderer).padded(4 * pt_to_px)
+            if _curves_hit_box(bb) or any(bb.overlaps(sb) for sb in star_bboxes):
+                ann.xy = (hit_info["cross_x"], level)
+                ann.set_position((-18, dy))
+                ann.set_ha("right")
+        line_label_bboxes.append(ann.get_window_extent(renderer))
+
+    _place_finish_label(forecast_total, f"{forecast_total:,}  {p['forecast_label']}", forecast_info)
+    _place_finish_label(goal_total, f"{goal_total:,}  {p['goal_label']}", goal_info)
+    _place_finish_label(round_total, f"{round_total:,}", round_info, prefer_right_even_if_crossed=True)
+    if month_2022_show:
+        _place_finish_label(month_2022_total, f"{month_2022_total:,}  {p['month_2022_label']}", month_2022_info)
+
+    # Crossover stars
+    for info in surpassed_info:
+        ax.plot(
+            info["cross_x"],
+            info["cross_y"],
+            marker="*",
+            color="#FFBB33",
+            markersize=14,
+            markeredgecolor="#FFFFFF",
+            zorder=5
+        )
+    for hit_info, msize in [
+        (forecast_info, 18),
+        (goal_info, 22),
+        (round_info, 22),
+        (month_2022_info if month_2022_show else None, 22),
+    ]:
+        if hit_info:
+            ax.plot(
+                hit_info["cross_x"],
+                hit_info["cross_y"],
+                marker="*",
+                color=CUMULATIVE_MARK_STAR,
+                markersize=msize,
+                markeredgecolor="#FFFFFF",
+                zorder=6
+            )
+
+    # Collision- and arrow-crossing-aware placement for star callout boxes.
+    placed_boxes = []
+    placed_arrows = []
+    box_pad_px = 0.48 * 12 * pt_to_px
+
+    def _ann_box_bbox(ann):
+        ann.update_positions(renderer)
+        return matplotlib.text.Text.get_window_extent(ann, renderer).padded(box_pad_px)
+
+    def _place_callout(xy_data, text, ec, candidates, zorder=5):
+        xy_px = ax.transData.transform((mdates.date2num(xy_data[0]), xy_data[1]))
+        ann = ax.annotate(
+            text,
+            xy=xy_data,
+            xytext=candidates[0][0],
+            textcoords="offset points",
+            ha=candidates[0][1],
+            va=candidates[0][2],
+            fontsize=12,
+            fontweight="bold",
+            color="#FFFFFF",
+            bbox=dict(boxstyle="round,pad=0.4", fc="#262626", ec=ec, alpha=0.96, lw=1.5),
+            arrowprops=dict(arrowstyle="->", connectionstyle=f"arc3,rad={candidates[0][3]}", color=ec, lw=1.5),
+            zorder=zorder,
+        )
+
+        best_cand = candidates[0]
+        best_penalty = float("inf")
+        margin = 6 * pt_to_px
+
+        for xytext, ha, va, rad in candidates:
+            ann.set_position(xytext)
+            ann.set_ha(ha)
+            ann.set_va(va)
+            bb = _ann_box_bbox(ann)
+
+            cs = ConnectionStyle(f"arc3,rad={rad}")
+            box_center = ((bb.x0 + bb.x1) / 2.0, (bb.y0 + bb.y1) / 2.0)
+            arc_pts = cs(posA=box_center, posB=xy_px).interpolated(40).vertices
+            own_mask = (
+                (arc_pts[:, 0] >= bb.x0) & (arc_pts[:, 0] <= bb.x1)
+                & (arc_pts[:, 1] >= bb.y0) & (arc_pts[:, 1] <= bb.y1)
+            )
+            dist_star = np.hypot(arc_pts[:, 0] - xy_px[0], arc_pts[:, 1] - xy_px[1])
+            vis_arc = arc_pts[(~own_mask) & (dist_star > 12 * pt_to_px)]
+
+            penalty = 0.0
+            if (bb.x0 < ax_bbox.x0 + margin or bb.x1 > ax_bbox.x1 - margin
+                    or bb.y0 < ax_bbox.y0 + margin or bb.y1 > ax_bbox.y1 - margin):
+                penalty += 1e6
+            if bb.overlaps(legend_bbox.padded(6 * pt_to_px)):
+                penalty += 1e6
+            for pb in placed_boxes:
+                if bb.overlaps(pb.padded(11 * pt_to_px)):
+                    penalty += 5e5
+            for lb in line_label_bboxes:
+                if bb.overlaps(lb.padded(4 * pt_to_px)):
+                    penalty += 2e5
+            for sb in star_bboxes:
+                if bb.overlaps(sb.padded(4 * pt_to_px)):
+                    penalty += 2e5
+            if _curves_hit_box(bb.padded(3 * pt_to_px)):
+                penalty += 1e5
+            if len(vis_arc):
+                for pb in placed_boxes:
+                    pb_p = pb.padded(3 * pt_to_px)
+                    if ((vis_arc[:, 0] >= pb_p.x0) & (vis_arc[:, 0] <= pb_p.x1)
+                            & (vis_arc[:, 1] >= pb_p.y0) & (vis_arc[:, 1] <= pb_p.y1)).any():
+                        penalty += 8e4
+                for lb in line_label_bboxes:
+                    lb_p = lb.padded(2 * pt_to_px)
+                    if ((vis_arc[:, 0] >= lb_p.x0) & (vis_arc[:, 0] <= lb_p.x1)
+                            & (vis_arc[:, 1] >= lb_p.y0) & (vis_arc[:, 1] <= lb_p.y1)).any():
+                        penalty += 4e4
+            bb_p = bb.padded(3 * pt_to_px)
+            for pa in placed_arrows:
+                if (len(pa) and ((pa[:, 0] >= bb_p.x0) & (pa[:, 0] <= bb_p.x1)
+                                 & (pa[:, 1] >= bb_p.y0) & (pa[:, 1] <= bb_p.y1)).any()):
+                    penalty += 8e4
+
+            if penalty == 0.0:
+                best_cand = (xytext, ha, va, rad)
+                break
+            if penalty < best_penalty:
+                best_penalty = penalty
+                best_cand = (xytext, ha, va, rad)
+
+        xytext, ha, va, rad = best_cand
+        ann.set_position(xytext)
+        ann.set_ha(ha)
+        ann.set_va(va)
+        ann.arrow_patch.set_connectionstyle(f"arc3,rad={rad}")
+        final_bb = _ann_box_bbox(ann)
+        cs = ConnectionStyle(f"arc3,rad={rad}")
+        box_center = ((final_bb.x0 + final_bb.x1) / 2.0, (final_bb.y0 + final_bb.y1) / 2.0)
+        arc_pts = cs(posA=box_center, posB=xy_px).interpolated(40).vertices
+        own_mask = (
+            (arc_pts[:, 0] >= final_bb.x0) & (arc_pts[:, 0] <= final_bb.x1)
+            & (arc_pts[:, 1] >= final_bb.y0) & (arc_pts[:, 1] <= final_bb.y1)
+        )
+        dist_star = np.hypot(arc_pts[:, 0] - xy_px[0], arc_pts[:, 1] - xy_px[1])
+        placed_boxes.append(final_bb)
+        placed_arrows.append(arc_pts[(~own_mask) & (dist_star > 12 * pt_to_px)])
+        return ann
+
+    upper_left_cands = [
+        ((-55, 8), "right", "bottom", 0.15),
+        ((-50, 32), "right", "bottom", -0.15),
+        ((-48, 42), "right", "bottom", -0.18),
+        ((-46, 52), "right", "bottom", -0.18),
+        ((-44, 62), "right", "bottom", -0.20),
+        ((-65, 18), "right", "bottom", 0.14),
+        ((-75, 2), "right", "bottom", 0.12),
+        ((-80, -10), "right", "bottom", 0.10),
+        ((-42, 74), "right", "bottom", -0.20),
+        ((24, -36), "left", "top", 0.18),
+        ((50, 35), "left", "bottom", -0.20),
+    ]
+    for idx, info in enumerate(surpassed_info):
+        prev_y = info["prev_year"]
+        has_close_next = (
+            idx + 1 < len(surpassed_info)
+            and (ax.transData.transform((0, surpassed_info[idx + 1]["cross_y"]))[1]
+                 - ax.transData.transform((0, info["cross_y"]))[1]) < 28 * pt_to_px
+        )
+        cands = upper_left_cands if has_close_next else (upper_left_cands[1:5] + upper_left_cands[:1] + upper_left_cands[5:])
+        _place_callout(
+            (info["cross_x"], info["cross_y"]),
+            f"Surpassed {prev_y} Total on {info['short_date_str']}",
+            colors[prev_y],
+            cands,
+            zorder=5,
+        )
+
+    if forecast_info:
+        _place_callout(
+            (forecast_info["cross_x"], forecast_info["cross_y"]),
+            f"Passed {forecast_total:,} forecast on {forecast_info['short_date_str']}",
+            "#FFFFFF",
+            [
+                ((24, -38), "left", "top", 0.18),
+                ((10, -42), "left", "top", 0.18),
+                ((0, -46), "left", "top", 0.15),
+                ((-15, -48), "left", "top", 0.12),
+                ((30, -42), "center", "top", 0.15),
+                ((-45, -45), "right", "top", 0.20),
+                ((-50, 28), "right", "bottom", -0.18),
+            ],
+            zorder=6,
+        )
+
+    if goal_info:
+        _place_callout(
+            (goal_info["cross_x"], goal_info["cross_y"]),
+            f"Reached {p['goal_label']} on {goal_info['short_date_str']}",
+            CUMULATIVE_MARK_STAR,
+            [
+                ((-58, -46), "right", "top", 0.22),
+                ((-64, -54), "right", "top", 0.22),
+                ((-50, 28), "right", "bottom", -0.18),
+                ((20, -42), "left", "top", 0.18),
+                ((-10, -52), "center", "top", 0.18),
+            ],
+            zorder=6,
+        )
+
+    if round_info:
+        _place_callout(
+            (round_info["cross_x"], round_info["cross_y"]),
+            f"Reached {round_total:,} on {round_info['short_date_str']}",
+            CUMULATIVE_MARK_STAR,
+            [
+                ((-52, 26), "right", "bottom", -0.18),
+                ((-52, 38), "right", "bottom", -0.18),
+                ((-50, 48), "right", "bottom", -0.18),
+                ((-48, 58), "right", "bottom", -0.20),
+                ((-60, 16), "right", "bottom", -0.15),
+                ((20, -42), "left", "top", 0.18),
+                ((-50, -46), "right", "top", 0.22),
+            ],
+            zorder=6,
+        )
+
+    if month_2022_show and month_2022_info:
+        _place_callout(
+            (month_2022_info["cross_x"], month_2022_info["cross_y"]),
+            f"Full 2022 in {p['month_2022_month']} on {month_2022_info['short_date_str']}",
+            CUMULATIVE_MARK_STAR,
+            [
+                ((-50, -38), "right", "top", 0.20),
+                ((-50, 24), "right", "bottom", -0.18),
+                ((-60, -48), "right", "top", 0.22),
+            ],
+            zorder=6,
+        )
+
     _add_logo(fig)
     plt.savefig(
         output_filename,
@@ -7758,6 +7886,28 @@ def generate(archive_path, out_dir):
     if results.get("anchor_month_complete"):
         captions["cve_monthly_stats_comparison_incomplete_month.png"] = COMPLETE_MONTH_CAPTION
 
+    # Keep the Sankey caption in sync with the chart's own callout if December's
+    # #1 publisher hits or overcomes January's full-month total on the final day.
+    cur_yr = results.get("anchor_date", "2026")[:4]
+    jan_counts = results.get("stats", {}).get("01", {}).get(cur_yr, {})
+    dec_src = results.get("stats" if results.get("anchor_month_complete") else "partial_stats", {})
+    dec_counts = dec_src.get("12", {}).get(cur_yr, {})
+    jan_total = sum(jan_counts.values())
+    dec_top = max(dec_counts.values(), default=0)
+    if jan_total > 0 and dec_top >= jan_total:
+        sankey_cap = captions["cve_monthly_stats_comparison_sankey_monthly.png"]
+        if dec_top > jan_total:
+            sankey_cap = sankey_cap.replace(
+                "nearly outpublished all of January on its own — one publisher almost matching",
+                "outpublished all of January on its own — one publisher beating",
+            )
+        else:
+            sankey_cap = sankey_cap.replace(
+                "nearly outpublished all of January on its own — one publisher almost matching",
+                "matched all of January on its own — one publisher equaling",
+            )
+        captions["cve_monthly_stats_comparison_sankey_monthly.png"] = sankey_cap
+
     charts = [
         {
             "file": os.path.join(out_dir, name),
@@ -7779,6 +7929,7 @@ def generate(archive_path, out_dir):
         title="Monthly CVE Statistics by CNA",
         blurb=MONTHLY_BLURB,
         charts=charts,
+        outro_sections=list(MONTHLY_OUTRO_SECTIONS),
         report_text=report_buf.getvalue(),
         footer_note=footer_note,
     )

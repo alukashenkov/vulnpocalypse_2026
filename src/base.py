@@ -36,6 +36,7 @@ class DashboardResult:
     title: str
     blurb: str
     charts: List[dict] = field(default_factory=list)
+    outro_sections: List[dict] = field(default_factory=list)
     report_text: str = ""
     footer_note: str = ""
 
