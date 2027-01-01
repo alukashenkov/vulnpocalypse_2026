@@ -507,28 +507,7 @@ MONTHLY_OUTRO_SECTIONS = [
             (
                 '2026 answered *"how fast can the counter spin?"*; 2027 asks '
                 "**what comes after a fourfold baseline reset — plateau, second "
-                "wave, or ecosystem indigestion?** Built to work from day one "
-                "without falling for Q1's year-over-year optical illusion, the "
-                "new page tracks three live signals:"
-            ),
-        ],
-        "bullets": [
-            (
-                "**Momentum & breakout movers** — is December's ~600–700/day exit "
-                "pace holding, climbing higher, or cooling off, and which CNAs "
-                "(including sudden breakouts outside the Top 15) are actually "
-                "moving the needle over a rolling 30-day window?"
-            ),
-            (
-                "**Pipeline digestion** — with NVD leaving three-fifths of "
-                "disclosures unanalyzed, are CNAs and ADPs closing the "
-                "self-enrichment gap (especially on CPE), or is the blind spot "
-                "growing?"
-            ),
-            (
-                "**Signal vs. flood** — does real-world exploitation (`CISA KEV` "
-                "and wild sightings) stay decoupled from raw CVE volume, and how "
-                "old are the bugs attackers actually reach for?"
+                "wave, or ecosystem indigestion?**"
             ),
         ],
     },
