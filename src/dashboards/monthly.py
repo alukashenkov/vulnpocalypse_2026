@@ -33,6 +33,7 @@ import matplotlib.lines
 import matplotlib.colors
 import matplotlib.patches
 from matplotlib.path import Path
+from PIL import Image
 
 from ..base import Dashboard, DashboardResult
 from . import _scan_worker
@@ -1176,7 +1177,7 @@ def plot_exploitation_trends(stats, anchor_date, anchor_month_complete=False, wi
     if show_pub:
         # The window keeps its width; a narrow column on the left holds the
         # same CVEs published before it, per year, on its own log axis.
-        fig = plt.figure(figsize=(20, 14), facecolor="#1E1E1E")
+        fig = plt.figure(figsize=(20, 17.6), facecolor="#1E1E1E")
         gs = fig.add_gridspec(3, 2, width_ratios=[1, 4], wspace=0)
         axes = [fig.add_subplot(gs[0, 1])]
         axes += [fig.add_subplot(gs[i, 1], sharex=axes[0]) for i in (1, 2)]
@@ -1187,7 +1188,7 @@ def plot_exploitation_trends(stats, anchor_date, anchor_month_complete=False, wi
         lead_from = min([int(y_) for k in ("kev", "wild") for y_ in p[k].get("by_published_years") or {}]
                         or [p["months"][0].year])
     else:
-        fig, axes = plt.subplots(3, 1, figsize=(16, 14), sharex=True, facecolor="#1E1E1E")
+        fig, axes = plt.subplots(3, 1, figsize=(16.8, 15.0), sharex=True, facecolor="#1E1E1E")
     stroke = lambda t: t.set_path_effects(   # noqa: E731
         [path_effects.Stroke(linewidth=3, foreground="#1E1E1E"), path_effects.Normal()])
     for ax, (srs, color, name), (lo, hi) in zip(axes, panels, limits):
@@ -1282,14 +1283,8 @@ def plot_exploitation_trends(stats, anchor_date, anchor_month_complete=False, wi
     else:
         x_end = datetime(p["last"].year, p["last"].month, 1) + timedelta(days=31)
     axes[-1].set_xlim(datetime(p["months"][0].year, p["months"][0].month, 1), x_end)
-    fig.suptitle(
-        f"Exploitation vs Volume: Growth Trends ({p['first_lbl']} – {p['last_lbl']})\n"
-        f"Trend a year: CVE publications {pct(p['pubs'])}, CISA KEV {pct(p['kev'])}, "
-        f"exploited CVEs {pct(p['wild'])}",
-        fontsize=21, fontweight="bold", color="#FFFFFF", y=0.985,
-    )
     # Laid out before the outliers are placed: placement measures the final boxes.
-    plt.tight_layout(rect=[0.01, 0.105 if show_pub else 0.085, 0.99, 0.95], h_pad=1.6)
+    plt.tight_layout(rect=[0.01, 0.105 if show_pub else 0.082, 0.99, 0.992], h_pad=1.6)
     for ax, (srs, color, _) in zip(axes, panels):
         tail = []
         if part and srs["partial"]:
@@ -1337,9 +1332,8 @@ def plot_exploitation_trends(stats, anchor_date, anchor_month_complete=False, wi
         0.5, 0.008, f"{_stamp()} | Data Sources: Vulners CVE Archive, CISA KEV catalog",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    hdr_title, hdr_sub = _build_slide_header_text("exploitation_trends", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Saved exploitation-trends chart to {os.path.abspath(output_filename)}")
 
 def _prep_exploitation_publication_flow(anchor_date, wild_cve_first_seen, cve_published, cve_candidate=None):
@@ -1514,7 +1508,7 @@ def plot_exploitation_publication_sankey(anchor_date, anchor_month_complete=Fals
     x_l, x_r, w = 0.30, 0.68, 0.016
 
     plt.style.use("dark_background")
-    fig, ax = plt.subplots(figsize=(18, 17), facecolor="#1E1E1E")
+    fig, ax = plt.subplots(figsize=(18.5, 16.2), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
     ax.set_xlim(0, 1)
     ax.set_ylim(-H * 0.01, H * 1.025)
@@ -1597,23 +1591,17 @@ def plot_exploitation_publication_sankey(anchor_date, anchor_month_complete=Fals
     fig.legend(handles=[matplotlib.patches.Patch(color=C_BLUE, label="Block: added to CISA KEV that month"),
                        matplotlib.patches.Patch(color=C_RED, label="Block: first seen exploited that month, "
                                                                    "not KEV-listed that month")],
-              loc="upper center", bbox_to_anchor=(0.5, 0.95), ncol=2, fontsize=14, frameon=False,
+              loc="upper center", bbox_to_anchor=(0.5, 0.992), ncol=2, fontsize=14, frameon=False,
               labelcolor="#CCCCCC")
     used = [g for g in period_name if any(period_of(b) == g for b, _, _ in targets)]
     fig.legend(handles=[matplotlib.patches.Patch(color=period_color[g], alpha=0.75, label=period_name[g])
                         for g in used],
-               loc="upper center", bbox_to_anchor=(0.5, 0.925), ncol=len(used), fontsize=14, frameon=False,
+               loc="upper center", bbox_to_anchor=(0.5, 0.962), ncol=len(used), fontsize=14, frameon=False,
                labelcolor="#CCCCCC", title="Ribbon: published in", title_fontsize=14,
                alignment="center").get_title().set_color("#CCCCCC")
 
     span_lbl = f"Jan 1–{d.strftime('%b')} {d.day} {d.year}"
-    fig.suptitle(
-        f"Exploited in {span_lbl}: when were those CVEs published?\n"
-        f"{total:,} events · {p['lag_le1'] / p['lag_n']:.0%} published that month or the month before · "
-        f"{p['lag_gt12'] / p['lag_n']:.0%} over a year before",
-        fontsize=21, fontweight="bold", color="#FFFFFF", y=0.99,
-    )
-    plt.tight_layout(rect=[0.01, 0.065, 0.99, 0.925])
+    plt.tight_layout(rect=[0.01, 0.068, 0.99, 0.922])
     plt.figtext(
         0.5, 0.022,
         f"Right: per month, CVEs CISA added to KEV (by date added) and CVEs first seen exploited (Vulners "
@@ -1628,9 +1616,8 @@ def plot_exploitation_publication_sankey(anchor_date, anchor_month_complete=Fals
         0.5, 0.004, f"{_stamp()} | Data Sources: Vulners CVE Archive, CISA KEV catalog",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    hdr_title, hdr_sub = _build_slide_header_text("exploitation_sankey", p, {"span_lbl": span_lbl})
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Saved exploitation-publication Sankey to {os.path.abspath(output_filename)}")
     if _WRITE_CSV:
         csv_name = os.path.splitext(output_filename)[0] + ".csv"
@@ -1960,8 +1947,8 @@ _CUM_FIG_H_MIN = 9.0         # the shape the chart had before it started growing
 # Tallest figure: 90% of the 14.151in at which the tight-cropped PNG was square.
 # With the 2× previous-year line always on the axis (axis_peak) the chart sits at this
 # cap every day, so in practice it is the chart's fixed height.
-_CUM_FIG_H_MAX = 14.151 * 0.9
-_CUM_AXES_TOP_IN = 0.909     # inches reserved above the axes for the title
+_CUM_FIG_H_MAX = 12.75
+_CUM_AXES_TOP_IN = 0.25      # header moved to uniform slide banner above body
 _CUM_AXES_BOTTOM_IN = 0.701  # inches below it: month ticks + the footer stamp
 # 50,571 CVEs — 2025's full-year total plus the headroom below — over 7.3905in of
 # axes. That is the scale the chart already had when this was introduced, so
@@ -1977,8 +1964,8 @@ _CUM_HEADROOM = 1.05         # blank space kept above the tallest curve
 # is square, then the figure is frozen and the axis compresses as before.
 _SPEED_FIG_W = 14.0            # inches; the chart's width never changes
 _SPEED_FIG_H_MIN = 7.0         # the shape the chart had before it started growing
-_SPEED_FIG_H_MAX = 14.085      # tallest figure whose tight-cropped PNG is square
-_SPEED_AXES_TOP_IN = 0.6467    # inches reserved above the axes for the title
+_SPEED_FIG_H_MAX = 12.75       # body height paired with uniform slide header -> 1:1 square
+_SPEED_AXES_TOP_IN = 0.25      # header moved to uniform slide banner above body
 _SPEED_AXES_BOTTOM_IN = 0.6406 # inches below it: month ticks + the footer stamp
 # 346.7 CVEs/day — the 2026 peak of the 30-day average plus the headroom below —
 # over 5.7127in of axes, i.e. the scale the chart already had when this was
@@ -2003,7 +1990,7 @@ _SANKEY_VALUES_IN = 1.78     # inches reserved right of the last column
 # keeps the value it had at 17.5in (66.86 units per inch) — point-sized text then
 # occupies the same fraction of the picture as before, and the extra height goes
 # entirely to the bands, which is what it was asked for.
-_SANKEY_FIG_W = 19.25
+_SANKEY_FIG_W = 22.5
 _SANKEY_FIG_H = 20.5
 _SANKEY_Y_TOP = 985.0        # the shared baseline every column starts from
 _SANKEY_Y_FLOOR = -205.0     # where the busiest column's underside lands
@@ -2126,6 +2113,435 @@ def _add_logo(fig, corners=("bottom-left",)):
         ax_logo = fig.add_axes([x0, y0, w, h], zorder=1000)
         ax_logo.imshow(logo, interpolation="antialiased")
         ax_logo.axis("off")
+
+
+# ── Uniform 1:1 square slide-header assembly (3200 x 3200 px) ───────────────
+_SQUARE_PX = 3200
+_SQUARE_HDR_DPI = 200
+_SQUARE_HDR_H_PX = 370
+_SQUARE_BODY_H_PX = _SQUARE_PX - _SQUARE_HDR_H_PX
+_SQUARE_BODY_DPI = 250
+_SQUARE_BG_HEX = "#1E1E1E"
+_SQUARE_BG_RGB = (30, 30, 30, 255)
+_SQUARE_TEXT_LEFT = 0.040
+_SQUARE_TEXT_RIGHT = 0.960
+_SQUARE_F_TITLE_BASE = 29.0
+_SQUARE_F_SUB_BASE = 20.5
+_SQUARE_F_SUB_MIN = 18.0
+
+
+def _protect_subtitle_breaks(s):
+    """Keep short operator/unit pairs together when wrapping a slide subtitle."""
+    s = re.sub(r"(\S) = ", "\\1\u00a0=\u00a0", s)
+    s = re.sub(r"(\S) \((\d+%)\)", "\\1\u00a0(\\2)", s)
+    return s
+
+
+def _wrap_subtitle_two_lines(fig, renderer, text, max_w_px, base_fs=_SQUARE_F_SUB_BASE, min_fs=_SQUARE_F_SUB_MIN):
+    """Wrap an italic ``  ·  ``-separated slide subtitle cleanly onto <= 2 lines."""
+    protected = _protect_subtitle_breaks(text)
+    probe = fig.text(_SQUARE_TEXT_LEFT, 0.5, protected, fontsize=base_fs, style="italic", linespacing=1.28)
+
+    def measure_w(s, fs):
+        probe.set_fontsize(fs)
+        probe.set_text(s)
+        return probe.get_window_extent(renderer).width
+
+    if measure_w(protected, base_fs) <= max_w_px:
+        probe.remove()
+        return protected, base_fs
+
+    clauses = protected.split("  ·  ")
+    tokens = []
+    for ci, clause in enumerate(clauses):
+        words = [w for w in clause.split(" ") if w]
+        for wi, w in enumerate(words):
+            is_clause_end = (wi == len(words) - 1) and (ci < len(clauses) - 1)
+            tokens.append((w, is_clause_end))
+
+    def join_tokens(tok_slice, trim_end_dot=False):
+        out = []
+        for idx, (w, is_end) in enumerate(tok_slice):
+            out.append(w)
+            if is_end:
+                if trim_end_dot and idx == len(tok_slice) - 1:
+                    out.append("  ·")
+                else:
+                    out.append("  ·  ")
+            elif idx < len(tok_slice) - 1:
+                out.append(" ")
+        return "".join(out)
+
+    fs = base_fs
+    best_pair = (protected, "")
+    while fs >= min_fs:
+        best_k = 1
+        for k in range(1, len(tokens)):
+            cand_l1 = join_tokens(tokens[:k], trim_end_dot=True)
+            if measure_w(cand_l1, fs) <= max_w_px:
+                best_k = k
+            else:
+                break
+        l1 = join_tokens(tokens[:best_k], trim_end_dot=True)
+        l2 = join_tokens(tokens[best_k:], trim_end_dot=True)
+        best_pair = (l1, l2)
+        if measure_w(l2, fs) <= max_w_px:
+            probe.remove()
+            return f"{l1}\n{l2}", fs
+        fs -= 0.25
+
+    probe.remove()
+    return f"{best_pair[0]}\n{best_pair[1]}", max(fs, min_fs)
+
+
+def _render_slide_header_strip(main_title, subtitle):
+    """Render a uniform 3200x370 slide-style header strip matching monthly_slides._slide()."""
+    fig_w_in = _SQUARE_PX / _SQUARE_HDR_DPI
+    fig_h_in = _SQUARE_HDR_H_PX / _SQUARE_HDR_DPI
+    hdr_fig = plt.figure(figsize=(fig_w_in, fig_h_in), dpi=_SQUARE_HDR_DPI, facecolor=_SQUARE_BG_HEX)
+    hdr_fig.canvas.draw()
+    renderer = hdr_fig.canvas.get_renderer()
+
+    max_w_px = (_SQUARE_TEXT_RIGHT - _SQUARE_TEXT_LEFT) * _SQUARE_PX
+    title_y = 1.0 - (54.0 / _SQUARE_HDR_H_PX)
+    sub_y = 1.0 - (174.0 / _SQUARE_HDR_H_PX)
+
+    title_fs = _SQUARE_F_TITLE_BASE
+    t_main = hdr_fig.text(
+        _SQUARE_TEXT_LEFT, title_y, main_title,
+        ha="left", va="top", color="#FFFFFF",
+        fontsize=title_fs, fontweight="bold",
+    )
+    w_main = t_main.get_window_extent(renderer).width
+    while w_main > max_w_px and title_fs > 22.0:
+        title_fs -= 0.25
+        t_main.set_fontsize(title_fs)
+        w_main = t_main.get_window_extent(renderer).width
+    while w_main < 0.965 * max_w_px and title_fs < 30.5:
+        nxt = title_fs + 0.25
+        t_main.set_fontsize(nxt)
+        w_nxt = t_main.get_window_extent(renderer).width
+        if w_nxt > max_w_px:
+            t_main.set_fontsize(title_fs)
+            break
+        title_fs = nxt
+        w_main = w_nxt
+
+    wrapped_sub, sub_fs = _wrap_subtitle_two_lines(hdr_fig, renderer, subtitle, max_w_px)
+    hdr_fig.text(
+        _SQUARE_TEXT_LEFT, sub_y, wrapped_sub,
+        ha="left", va="top", color="#A4B0BE",
+        fontsize=sub_fs, fontweight="normal", style="italic",
+        linespacing=1.28,
+    )
+
+    buf = io.BytesIO()
+    hdr_fig.savefig(buf, format="png", dpi=_SQUARE_HDR_DPI, facecolor=_SQUARE_BG_HEX, edgecolor="none")
+    plt.close(hdr_fig)
+    buf.seek(0)
+    hdr_img = Image.open(buf).convert("RGBA")
+    if hdr_img.size != (_SQUARE_PX, _SQUARE_HDR_H_PX):
+        hdr_img = hdr_img.resize((_SQUARE_PX, _SQUARE_HDR_H_PX), Image.Resampling.LANCZOS)
+    return hdr_img
+
+
+def _fmt_day_mon_year(iso_str):
+    d = date.fromisoformat(iso_str)
+    return f"{d.day} {d.strftime('%b %Y')}"
+
+
+def _build_slide_header_text(kind, p, extra=None):
+    """Produce (title, subtitle) in the slide grammar of monthly_slides.py."""
+    extra = extra or {}
+
+    if kind == "yearly_cumulative":
+        anchor_str = str(extra["anchor_date_str"])
+        cur = anchor_str[:4]
+        prev = str(int(cur) - 1)
+        t_cur = p["totals"][cur]
+        t_prev = p["totals"][prev]
+        a_cur = p["avg_speeds"][cur]
+        a_prev = p["avg_speeds"][prev]
+        cur_span = f"{cur} full year" if anchor_str[5:10] == "12-31" else f"{cur} to date"
+        yoy_note = (
+            f" ({(t_cur / t_prev - 1.0) * 100.0:+.0f}% YoY)"
+            if anchor_str[5:10] == "12-31" and t_prev else ""
+        )
+        title = f"Cumulative CVE publications: {cur} against the four years before it"
+        subtitle = (
+            f"{cur_span}: {t_cur:,} CVEs, {a_cur:.1f} a day{yoy_note}  ·  "
+            f"{prev} full year: {t_prev:,}, {a_prev:.1f} a day  ·  "
+            f"★ marks the day {cur} passed prior full-year totals and milestones"
+        )
+        return title, subtitle
+
+    if kind == "ytd_growth":
+        cur, prev = p["current_year"], p["prev_year"]
+        ma25, ma26 = p["ma_2025"], p["ma_2026"]
+        f25, f26 = p["final_speed_25"], p["final_speed_26"]
+        end_clause = (
+            f" (ending at {ma26[-1]:,.1f} vs {ma25[-1]:,.1f} a day)"
+            if ma26 and ma25 else ""
+        )
+        title = f"CVE publishing speed: 30-day moving average, {cur} against {prev}"
+        subtitle = (
+            f"CVEs published per day, {cur} over the same days of {prev}{end_clause}  ·  "
+            f"dashed lines mark each year's overall average: {f26:.1f} against {f25:.1f} a day"
+        )
+        return title, subtitle
+
+    if kind == "daily_by_month":
+        a, b, busiest = p["first_whole"], p["last_whole"], p["busiest"]
+        if a is not b and a["median"]:
+            title = (
+                f"The median day went from {a['median']:,.0f} CVEs in {a['label']} "
+                f"to {b['median']:,.0f} in {b['label']}"
+            )
+        else:
+            title = f"CVEs published per day, month by month ({p['year']})"
+        busiest_lbl = "busiest day" if p["anchor_date"][5:10] == "12-31" else "busiest day so far"
+        subtitle = (
+            "One panel per month, every panel on the same scale  ·  "
+            "bar = CVEs published that day, gray = Saturday/Sunday  ·  "
+            "dashed = the month's median day  ·  "
+            f"red = {busiest_lbl} ({busiest['date'].strftime('%b')} {busiest['date'].day}, "
+            f"{busiest['count']:,})"
+        )
+        return title, subtitle
+
+    if kind == "sankey_monthly":
+        top = p["sorted_top_names"]
+        cur, prev = p["current_year"], p["prev_year"]
+        end_mon = p["months_abbrev"][p["anchor_month_str"]]
+        ref_label, ref_total = p["ref_label"], p["ref_total"]
+        order_clause = p["order_note"][0].lower() + p["order_note"][1:].rstrip(".")
+        title = f"CVEs by month and CNA: the top {len(top)} publishers, Dec {prev} – {end_mon} {cur}"
+        subtitle = (
+            "Every column hangs from one baseline at one scale, so equal heights mean equal CVE counts  ·  "
+            f"dashed line carries all of {ref_label} ({ref_total:,} CVEs) across every month  ·  {order_clause}"
+        )
+        return title, subtitle
+
+    if kind == "incomplete_month":
+        labels, totals = p["stage_labels"], p["display_totals"]
+        cur, prev = p["current_year"], p["prev_year"]
+        range_lbl = extra["range_label"]
+        prev_range_lbl = extra["prev_range_label"]
+        short_range = range_lbl[:3] if (extra.get("center_is_complete") and len(range_lbl) > 4) else range_lbl
+        what = "the month just closed" if extra.get("center_is_complete") else "the month so far"
+        mom = (totals[1] - totals[0]) / totals[0] * 100.0 if totals[0] else 0.0
+        yoy = (totals[1] - totals[2]) / totals[2] * 100.0 if totals[2] else 0.0
+        title = f"{short_range} {cur}: {what}, month over month and year over year"
+        subtitle = (
+            f"{labels[1]}: {totals[1]:,} CVEs — {mom:+.0f}% on {prev_range_lbl} ({totals[0]:,}), "
+            f"{yoy:+.0f}% on {range_lbl} {prev} ({totals[2]:,})  ·  "
+            "columns hang from one baseline at one scale, lanes sorted by the middle column"
+        )
+        return title, subtitle
+
+    if kind == "active_cnas":
+        roster = p["roster_total"]
+        peak = max(r["active"] for r in p["rows"])
+        if roster:
+            title = (
+                f"Active CNAs month by month: {p['total_cnas']:,} of {roster:,} "
+                f"listed CNAs published in {p['year']}"
+            )
+        else:
+            title = f"Active CNAs month by month: {p['total_cnas']:,} distinct publishers in {p['year']}"
+        subtitle = (
+            f"Active = published ≥1 CVE that month ({peak:,} in the busiest month)  ·  "
+            f"bar = active (green = first time in {p['year']})  ·  "
+            "red = distinct CNAs since Jan 1  ·  grey = listed on cve.org"
+        )
+        return title, subtitle
+
+    if kind == "projections":
+        cur, prev = p["current_year"], p["prev_year"]
+        y25 = p["y_2025_cum"][-1]
+        y26 = p["y_2026_actual_cum"][p["last_comp_idx"]]
+        title = f"{cur} cumulative CVEs against {prev} and the 100k baseline projection"
+        subtitle = (
+            f"Solid red = {cur} actual ({y26:,})  ·  dashed green = fixed 100k baseline  ·  "
+            f"solid blue = {prev} full year ({y25:,})  ·  * = projected  ·  "
+            f"boxes = YoY growth on the same month of {prev}"
+        )
+        return title, subtitle
+
+    if kind == "status_yearly":
+        years, values, totals = p["years"], p["values"], p["totals"]
+        n = len(years)
+        q_now = (sum(values[s][n - 1] for s in STATUS_QUEUE) / totals[n - 1] * 100.0) if totals[n - 1] else 0.0
+        q_prev = (sum(values[s][n - 2] for s in STATUS_QUEUE) / totals[n - 2] * 100.0) if (n >= 2 and totals[n - 2]) else 0.0
+        d_now = (values["Deferred"][n - 1] / totals[n - 1] * 100.0) if totals[n - 1] else 0.0
+        unan_now = q_now + d_now
+        title = (
+            f"CVEs by year and NVD status, {p['start_year']}–{p['end_label']}: "
+            f"{unan_now:.0f}% unanalyzed in {p['end_label']}"
+        )
+        prev_clause = f" ({q_prev:.0f}% for {years[n - 2]})" if n >= 2 else ""
+        subtitle = (
+            f"{p['end_label']}: {totals[n - 1]:,} CVEs, {q_now:.0f}% still in the NVD queue"
+            f"{prev_clause} and {d_now:.0f}% deferred unanalyzed  ·  "
+            "blue = analyzed or modified by NVD, gray = deferred, warm = queued"
+        )
+        return title, subtitle
+
+    if kind == "status_weekly":
+        statuses = p["statuses"]
+        last_total = p["week_totals"][-1]
+        q_last = (
+            sum(p["y_absolute"][statuses.index(s)][-1] for s in STATUS_QUEUE) / last_total * 100.0
+        ) if last_total else 0.0
+        d_last = (p["y_absolute"][statuses.index("Deferred")][-1] / last_total * 100.0) if last_total else 0.0
+        w0 = p["weeks"][-1]
+        w1 = w0 + timedelta(days=6)
+        week_of = f"{w0.strftime('%b')} {w0.day}"
+        end_of = f"{w1.strftime('%b')} {w1.day}"
+        start_fmt = _fmt_day_mon_year(p["start_str"])
+        end_fmt = _fmt_day_mon_year(p["end_str"])
+        title = "Weekly CVE publications by NVD status: absolute volume vs. share"
+        subtitle = (
+            f"Full weeks, Monday to Sunday, {start_fmt} – {end_fmt}  ·  "
+            "top = weekly CVE count, bottom = share of the week's CVEs  ·  "
+            f"week of {week_of}–{end_of}: {last_total:,} CVEs, {q_last:.0f}% queued, {d_last:.0f}% deferred"
+        )
+        return title, subtitle
+
+    if kind == "status_by_cna":
+        rows = p["rows"]
+        named = [r for r in rows if not r["pooled"]]
+        a_all = p["all_shares"]["Analyzed"] + p["all_shares"]["Modified"]
+        q_all = sum(p["all_shares"][s] for s in STATUS_QUEUE)
+        d_all = p["all_shares"]["Deferred"]
+        start_fmt = _fmt_day_mon_year(p["start_str"])
+        end_fmt = _fmt_day_mon_year(p["end_str"])
+        title = f"Whose CVEs NVD analyzes, defers, or leaves in the queue: top {len(named)} CNAs"
+        subtitle = (
+            f"{p['all_total']:,} CVEs published {start_fmt} – {end_fmt}: "
+            f"{a_all:.0f}% analyzed by NVD, {q_all:.0f}% in its queue, {d_all:.0f}% deferred"
+        )
+        if named:
+            most_def = max(named, key=lambda r: r["shares"]["Deferred"])
+            most_q = max(named, key=lambda r: sum(r["shares"][s] for s in STATUS_QUEUE))
+            most_q_pct = sum(most_q["shares"][s] for s in STATUS_QUEUE)
+            subtitle += (
+                f"  ·  most deferred: {most_def['name']} ({most_def['shares']['Deferred']:.0f}%), "
+                f"deepest in queue: {most_q['name']} ({most_q_pct:.0f}%)"
+            )
+        return title, subtitle
+
+    if kind == "unanalyzed_enrichment_by_cna":
+        named = [r for r in p["rows"] if not r["pooled"]]
+        cvss_all = int(p["all_metrics"]["cvss"]["pct"] + 0.5)
+        cwe_all = int(p["all_metrics"]["cwe"]["pct"] + 0.5)
+        cpe_all = int(p["all_metrics"]["cpe"]["pct"] + 0.5)
+        all3 = int(p["all_three_pct"] + 0.5)
+        start_fmt = _fmt_day_mon_year(p["start_str"])
+        end_fmt = _fmt_day_mon_year(p["end_str"])
+        title = (
+            f"NVD-unanalyzed CVEs carry CVSS ({cvss_all}%) and CWE ({cwe_all}%), "
+            f"rarely CPE ({cpe_all}%)"
+        )
+        subtitle = (
+            f"{p['all_total']:,} unanalyzed CVEs ({start_fmt} – {end_fmt}, full weeks)  ·  "
+            f"only {all3}% carry all three  ·  "
+            "solid = provided by CNA, hatched = added by ADP  ·  "
+            f"top {len(named)} CNAs + Others"
+        )
+        return title, subtitle
+
+    if kind == "exploitation_trends":
+        pct = lambda srs: f"{(srs['trend']['annual'] - 1) * 100:+.0f}%"  # noqa: E731
+        above_notes = [
+            f"{lbl} above band since {s_['above_since'].strftime('%b %Y')}"
+            for lbl, s_ in (("publications", p["pubs"]), ("KEV", p["kev"]), ("exploited", p["wild"]))
+            if s_.get("above_since")
+        ]
+        title = (
+            f"Trend a year: CVE publications {pct(p['pubs'])}, "
+            f"CISA KEV {pct(p['kev'])}, exploited {pct(p['wild'])}"
+        )
+        subtitle = (
+            f"{p['first_lbl']} → {p['last_lbl']}"
+            + (f" + {p['partial']['lbl']} so far" if p.get("partial") else "")
+            + (f"  ·  {'; '.join(above_notes)}" if above_notes else "")
+            + "  ·  log axes, same ratio  ·  dashed = Theil–Sen trend (±2σ), ringed = outside band"
+        )
+        return title, subtitle
+
+    if kind == "exploitation_sankey":
+        total = p["total"]
+        span_lbl = extra["span_lbl"]
+        le1 = p["lag_le1"] / p["lag_n"] if p["lag_n"] else 0.0
+        gt12 = p["lag_gt12"] / p["lag_n"] if p["lag_n"] else 0.0
+        title = f"Exploited in {span_lbl}: when were those CVEs originally published?"
+        subtitle = (
+            f"{total:,} monthly events across {p['cves']:,} CVEs  ·  "
+            f"{le1:.0%} published that month or the month before, {gt12:.0%} over a year earlier  ·  "
+            "left = publication period, right = month KEV-listed or exploited"
+        )
+        return title, subtitle
+
+    if kind == "candidate_track":
+        year = p["year"]
+        grand = p["grand_total"]
+        rank_m = p["ranked_month"] or p["months"][-1]
+        rank_clause = (
+            f"  ·  rows ranked by {datetime.strptime(rank_m, '%Y-%m').strftime('%b')}"
+            if p["ranked_by"] == "last_month" else ""
+        )
+        title = f"Hidden volume: who feeds the {grand:,} reserved CVE backlog in {year}"
+        subtitle = (
+            f"{grand:,} CVE IDs reserved in trackers/advisories but not yet published in {year}  ·  "
+            f"cell = reserved CVEs a source touched that month  ·  brighter = more{rank_clause}"
+        )
+        return title, subtitle
+
+    raise ValueError(f"Unknown chart kind: {kind}")
+
+
+def _save_uniform_square(fig, output_filename, main_title, subtitle, pad_inches=0.1):
+    """Render ``fig`` and stack it under a uniform slide-style header onto a 3200x3200 square."""
+    body_buf = io.BytesIO()
+    fig.savefig(
+        body_buf,
+        format="png",
+        dpi=_SQUARE_BODY_DPI,
+        bbox_inches="tight",
+        pad_inches=pad_inches,
+        facecolor=fig.get_facecolor(),
+        edgecolor="none",
+    )
+    plt.close(fig)
+    body_buf.seek(0)
+    body_raw = Image.open(body_buf).convert("RGBA")
+    bw, bh = body_raw.size
+
+    hdr_img = _render_slide_header_strip(main_title, subtitle)
+
+    scale = min(_SQUARE_PX / bw, _SQUARE_BODY_H_PX / bh)
+    new_bw = max(1, int(round(bw * scale)))
+    new_bh = max(1, int(round(bh * scale)))
+    body = body_raw.resize((new_bw, new_bh), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGBA", (_SQUARE_PX, _SQUARE_PX), _SQUARE_BG_RGB)
+    canvas.alpha_composite(hdr_img, (0, 0))
+
+    body_x = (_SQUARE_PX - new_bw) // 2
+    body_y = _SQUARE_HDR_H_PX + (_SQUARE_BODY_H_PX - new_bh) // 2
+    canvas.alpha_composite(body, (body_x, body_y))
+
+    if os.path.exists(_LOGO_PATH):
+        logo = Image.open(_LOGO_PATH).convert("RGBA")
+        lw = max(1, round(_SQUARE_PX * _LOGO_WIDTH_FRAC))
+        lh = max(1, round(lw * logo.height / logo.width))
+        logo_resized = logo.resize((lw, lh), Image.Resampling.LANCZOS)
+        lx = round(_SQUARE_PX * _LOGO_MARGIN_X_FRAC)
+        ly = _SQUARE_PX - round(_SQUARE_PX * _LOGO_MARGIN_Y_FRAC) - lh
+        canvas.alpha_composite(logo_resized, (lx, ly))
+
+    canvas.convert("RGB").save(output_filename, format="PNG")
 
 
 def _cumulative_layout(max_total):
@@ -3682,7 +4098,7 @@ def plot_custom_sankey_flow(
     # that measures drawn text against the data (the callout's clearance test)
     # would be reading a picture that is not the one being saved.
     ax.set_xlim(x_left, x_right)
-    ax.set_ylim(_SANKEY_Y_BOTTOM, 1120)
+    ax.set_ylim(_SANKEY_Y_BOTTOM, 1062)
     ax.axis("off")
     # Everything placed *beside* a column — the node block, its value, the CNA
     # names and their leaders, the ruler — is text or text-sized furniture, so it
@@ -3979,26 +4395,6 @@ def plot_custom_sankey_flow(
         else:
             head_txt.remove()
 
-    # Title & Subtitle
-    ax.text(
-        x_center, 1090,
-        f"Monthly CVE Contributions of Top CNAs (Dec {prev_year} - {months_abbrev[anchor_month_str]} {current_year})",
-        ha="center",
-        va="bottom",
-        color="#FFFFFF",
-        fontsize=27,
-        fontweight="bold"
-    )
-    ax.text(
-        x_center, 1065,
-        "Every column hangs from the same baseline at one scale, so equal heights "
-        f"mean equal CVE counts. {p['order_note']}",
-        ha="center",
-        va="bottom",
-        color="#A4B0BE",
-        fontsize=18.5,
-        style="italic"
-    )
     ax.text(
         x_center, _SANKEY_Y_BOTTOM + 8,
         f"{_stamp()} | Data Source: Vulners CVE Archive",
@@ -4006,16 +4402,8 @@ def plot_custom_sankey_flow(
         style="italic", fontweight="bold",
     )
 
-    _add_logo(fig)
-    plt.savefig(
-        output_filename,
-        dpi=200,
-        bbox_inches="tight",
-        pad_inches=0,
-        facecolor=fig.get_facecolor(),
-        edgecolor="none"
-    )
-    plt.close()
+    hdr_title, hdr_sub = _build_slide_header_text("sankey_monthly", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub, pad_inches=0)
     saved_files_log.append(f"Saved custom monthly flow Sankey chart to {os.path.abspath(output_filename)}")
 
 
@@ -4214,7 +4602,7 @@ def plot_incomplete_month_sankey(
     # for the (left-column) CNA name labels to clear the neighbouring column.
     plt.style.use("dark_background")
     fig_width = 9.0 + 4.5 * (len(stages) - 1)
-    fig, ax = plt.subplots(figsize=(fig_width, 17.5), facecolor="#1E1E1E")
+    fig, ax = plt.subplots(figsize=(fig_width * 1.06, 16.4), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
     def get_curve_points(x1, y1, x2, y2, num_points=100):
@@ -4362,28 +4750,7 @@ def plot_incomplete_month_sankey(
             fontweight="bold",
         )
 
-    # Title & Subtitle
     title_x = (len(stages) - 1) / 2.0
-    ax.text(
-        title_x, 1090,
-        p["title"],
-        ha="center",
-        va="bottom",
-        color="#FFFFFF",
-        fontsize=26,
-        fontweight="bold"
-    )
-    subtitle = p["subtitle"]
-    ax.text(
-        title_x, 1065,
-        subtitle,
-        ha="center",
-        va="bottom",
-        color="#A4B0BE",
-        fontsize=15,
-        style="italic"
-    )
-
     ax.text(
         title_x, -68,
         f"{_stamp()} | Data Source: Vulners CVE Archive",
@@ -4392,20 +4759,15 @@ def plot_incomplete_month_sankey(
     )
 
     ax.set_xlim(-1.1, len(stages) - 0.35)
-    ax.set_ylim(-85, 1120)
+    ax.set_ylim(-85, 1060)
     ax.axis("off")
 
     plt.tight_layout()
-    _add_logo(fig)
-    plt.savefig(
-        output_filename,
-        dpi=200,
-        bbox_inches="tight",
-        pad_inches=0,
-        facecolor=fig.get_facecolor(),
-        edgecolor="none"
+    hdr_title, hdr_sub = _build_slide_header_text(
+        "incomplete_month", p,
+        {"range_label": range_label, "prev_range_label": prev_range_label, "center_is_complete": center_is_complete},
     )
-    plt.close()
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub, pad_inches=0)
     saved_files_log.append(f"Saved incomplete-month Sankey chart to {os.path.abspath(output_filename)}")
 
 
@@ -4607,7 +4969,6 @@ def plot_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, outpu
     ax.legend(loc="upper left", facecolor="#262626", edgecolor="#444444", fontsize=13)
 
     ax.set_ylabel("Publishing Speed (CVEs/day)", fontsize=16, fontweight="bold", color="#FFFFFF")
-    ax.set_title("CVE Publishing Speed YoY (30-Day Moving Average)", fontsize=18, fontweight="bold", color="#FFFFFF", pad=12)
     ax.grid(True, color="#444444", linestyle="--", alpha=0.5)
 
     # Explicit, not autoscaled: the figure height was computed from this exact
@@ -4639,19 +5000,11 @@ def plot_ytd_growth(daily_counts_2025, daily_counts_2026, anchor_date_str, outpu
         fontweight="bold"
     )
 
-    plt.tight_layout(rect=[0, 0.03, 1, 0.98])
+    plt.tight_layout(rect=[0, 0.03, 1, 0.995])
     _pin_axes_height(fig, ax, _SPEED_AXES_TOP_IN, _SPEED_AXES_BOTTOM_IN)
 
-    _add_logo(fig)
-    plt.savefig(
-        output_filename,
-        bbox_inches="tight",
-        pad_inches=0.1,
-        dpi=200,
-        facecolor=fig.get_facecolor(),
-        edgecolor="none"
-    )
-    plt.close()
+    hdr_title, hdr_sub = _build_slide_header_text("ytd_growth", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub, pad_inches=0.1)
     saved_files_log.append(f"YTD growth comparison chart saved to {os.path.abspath(output_filename)}")
 
 
@@ -4962,7 +5315,6 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
 
     ax.grid(True, color="#444444", linestyle="--", alpha=0.5)
     ax.set_ylabel("Cumulative CVE Count", fontsize=16, fontweight="bold", color="#FFFFFF")
-    ax.set_title("Year-over-Year Cumulative CVE Publications Comparison", fontsize=18, fontweight="bold", color="#FFFFFF", pad=28)
     ax.get_yaxis().set_major_formatter(plt.FuncFormatter(lambda x, loc: f"{int(x):,}"))
     # Explicit, not autoscaled: the figure height was computed from this exact
     # top, and letting matplotlib pick its own would break the two apart.
@@ -4998,7 +5350,7 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
 
     # Finalize axes geometry BEFORE measuring/placing finish-line labels and
     # star callouts so display-space collision checks match the saved figure.
-    plt.tight_layout(rect=[0, 0.03, 1, 0.98])
+    plt.tight_layout(rect=[0, 0.03, 1, 0.995])
     _pin_axes_height(fig, ax, _CUM_AXES_TOP_IN, _CUM_AXES_BOTTOM_IN)
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
@@ -5323,16 +5675,10 @@ def plot_yearly_cumulative(daily_counts, anchor_date_str, output_filename="cve_m
             zorder=6,
         )
 
-    _add_logo(fig)
-    plt.savefig(
-        output_filename,
-        bbox_inches="tight",
-        pad_inches=0.1,
-        dpi=200,
-        facecolor=fig.get_facecolor(),
-        edgecolor="none"
+    hdr_title, hdr_sub = _build_slide_header_text(
+        "yearly_cumulative", p, {"anchor_date_str": anchor_date_str},
     )
-    plt.close()
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub, pad_inches=0.1)
     saved_files_log.append(f"Yearly cumulative comparison chart saved to {os.path.abspath(output_filename)}")
 
 
@@ -5523,7 +5869,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
 
     # Plot
     plt.style.use("dark_background")
-    fig, ax = plt.subplots(figsize=(20, 15), facecolor="#1E1E1E")
+    fig, ax = plt.subplots(figsize=(20, 17.8), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
     # Plot 2025 as baseline
@@ -5775,7 +6121,6 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
             )
 
     ax.set_ylabel("Cumulative CVE Count", fontsize=22.5, fontweight="bold", color="#FFFFFF")  # 150% of 15
-    ax.set_title(f"Cumulative Monthly CVE Publications: {prev_year} vs {current_year} Projections", fontsize=27, fontweight="bold", color="#FFFFFF", pad=20)
     ax.grid(True, color="#444444", linestyle="--", alpha=0.5)
     ax.legend(loc="upper left", facecolor="#262626", edgecolor="#444444", fontsize=18)  # 150% of 12
     ax.get_yaxis().set_major_formatter(plt.FuncFormatter(lambda x, loc: f"{int(x):,}"))
@@ -5819,7 +6164,7 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
         fontweight="bold"
     )
 
-    plt.tight_layout(rect=[0, 0.05, 1, 1])  # room for the two-line footer
+    plt.tight_layout(rect=[0, 0.045, 1, 0.995])  # room for the two-line footer
 
     # Keep 2025 cumulative labels clear of the x-axis spine (e.g. Jan when the
     # y-axis is tall) and clear of the green baseline YoY box above them (Jun),
@@ -5864,16 +6209,8 @@ def plot_monthly_projections(stats, completed_month_strs, slope, intercept, part
             ann25.set_ha("left")
             ann25.set_va("center")
 
-    _add_logo(fig)
-    plt.savefig(
-        output_filename,
-        bbox_inches="tight",
-        pad_inches=0.1,
-        dpi=200,
-        facecolor=fig.get_facecolor(),
-        edgecolor="none"
-    )
-    plt.close()
+    hdr_title, hdr_sub = _build_slide_header_text("projections", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub, pad_inches=0.1)
     saved_files_log.append(f"Monthly projection chart saved to {os.path.abspath(output_filename)}")
 
 def plot_cumulative_contribution_2026(daily_cna_counts_2026, anchor_date_str, output_filename="cve_monthly_stats_comparison_cna_cumulative.png"):
@@ -6156,11 +6493,11 @@ def plot_status_yearly_bar(status_yearly, anchor_date, output_filename="cve_mont
     sorted_years, statuses, colors = p["years"], p["statuses"], p["colors"]
 
     plt.style.use("dark_background")
-    fig, ax = plt.subplots(figsize=(15, 9.5), facecolor="#1E1E1E")
+    fig, ax = plt.subplots(figsize=(15, 13.3), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
     x = np.arange(len(sorted_years))
-    bar_width = 0.76
+    bar_width = 0.66
 
     bottoms = np.zeros(len(sorted_years))
     for status, color in zip(statuses, colors):
@@ -6186,10 +6523,6 @@ def plot_status_yearly_bar(status_yearly, anchor_date, output_filename="cve_mont
         label.set_fontweight("bold")
 
     ax.set_ylabel("Number of CVEs", fontsize=17, fontweight="bold", color="#FFFFFF", labelpad=12)
-    ax.set_title(
-        f"CVE Publication Volume by NVD Status ({p['start_year']} – {p['end_label']})",
-        fontsize=22, fontweight="bold", color="#FFFFFF", pad=20,
-    )
     ax.grid(True, axis="y", color="#444444", linestyle="--", alpha=0.6, linewidth=0.9)
     ax.set_axisbelow(True)
     for spine in ["top", "right"]:
@@ -6200,7 +6533,7 @@ def plot_status_yearly_bar(status_yearly, anchor_date, output_filename="cve_mont
     # Legend across the bottom, starting right of the logo's corner.
     handles, labels = ax.get_legend_handles_labels()
     fig.legend(
-        handles, labels, loc="lower center", bbox_to_anchor=(0.08, 0.045, 0.90, 0.05),
+        handles, labels, loc="lower center", bbox_to_anchor=(0.08, 0.032, 0.90, 0.036),
         mode="expand", ncol=6, facecolor="#262626", edgecolor="#444444", fontsize=16,
         handletextpad=0.6, borderpad=0.5, framealpha=0.95,
     )
@@ -6210,11 +6543,10 @@ def plot_status_yearly_bar(status_yearly, anchor_date, output_filename="cve_mont
         0.5, 0.008, f"{_stamp()} | Data Source: Vulners CVE Archive",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    plt.tight_layout(rect=[0.01, 0.11, 0.99, 0.98])
-    fig.subplots_adjust(bottom=0.16)
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    plt.tight_layout(rect=[0.01, 0.078, 0.99, 0.995])
+    fig.subplots_adjust(bottom=0.112)
+    hdr_title, hdr_sub = _build_slide_header_text("status_yearly", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Yearly status bar chart saved to {os.path.abspath(output_filename)}")
 
 
@@ -6229,7 +6561,7 @@ def plot_status_stacked_charts(status_weekly, anchor_date, output_filename="cve_
     dates, statuses, colors = p["dates"], p["statuses"], p["colors"]
 
     plt.style.use("dark_background")
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(16, 18), facecolor="#1E1E1E")
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(19.2, 16.8), facecolor="#1E1E1E")
     ax1.set_facecolor("#1E1E1E")
     ax2.set_facecolor("#1E1E1E")
 
@@ -6265,11 +6597,6 @@ def plot_status_stacked_charts(status_weekly, anchor_date, output_filename="cve_
     ax2.set_ylim(0, 100)
     _style(ax2)
 
-    fig.suptitle(
-        f"CVE Weekly Status Analysis: Absolute vs. Normalized Stacked Trends\n({p['start_str']} to {p['end_str']})",
-        fontsize=26, fontweight="bold", color="#FFFFFF", y=0.98,
-    )
-
     # Shared legend at the bottom, nudged right of the logo's corner.
     handles, labels = ax1.get_legend_handles_labels()
     fig.legend(
@@ -6281,11 +6608,10 @@ def plot_status_stacked_charts(status_weekly, anchor_date, output_filename="cve_
         ha="center", fontsize=13, color="#747D8C", style="italic", fontweight="bold",
     )
 
-    plt.tight_layout(rect=[0.01, 0.06, 0.99, 0.98])
-    fig.subplots_adjust(top=0.89)
-    _add_logo(fig)
-    plt.savefig(output_filename, bbox_inches="tight", pad_inches=0.1, dpi=200, facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    plt.tight_layout(rect=[0.01, 0.06, 0.99, 0.995])
+    fig.subplots_adjust(top=0.955)
+    hdr_title, hdr_sub = _build_slide_header_text("status_weekly", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub, pad_inches=0.1)
     saved_files_log.append(f"Combined stacked status chart saved to {os.path.abspath(output_filename)}")
 
 def _prep_status_by_cna(status_cna, anchor_date):
@@ -6367,11 +6693,11 @@ def plot_status_by_cna(status_cna, anchor_date, output_filename="cve_monthly_sta
     n = len(rows)
 
     plt.style.use("dark_background")
-    fig, ax = plt.subplots(figsize=(16, 11), facecolor="#1E1E1E")
+    fig, ax = plt.subplots(figsize=(16.5, 14.4), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
     y = np.arange(n)[::-1]            # first row (the pooled one) on top
-    bar_height = 0.72
+    bar_height = 0.64
     x_max = p["x_max"]
     lefts = np.zeros(n)
     dark_text = {"Modified", "Undergoing Analysis", "Awaiting Analysis"}
@@ -6416,14 +6742,9 @@ def plot_status_by_cna(status_cna, anchor_date, output_filename="cve_monthly_sta
         ax.spines[spine].set_visible(False)
     ax.spines["bottom"].set_color("#555555")
 
-    ax.set_title(
-        f"CVEs by CNA and NVD Status: Top {TOP_N} Publishers + Others ({p['start_str']} – {p['end_str']})",
-        fontsize=22, fontweight="bold", color="#FFFFFF", pad=20,
-    )
-
     handles, labels = ax.get_legend_handles_labels()
     fig.legend(
-        handles, labels, loc="lower center", bbox_to_anchor=(0.08, 0.045, 0.90, 0.05),
+        handles, labels, loc="lower center", bbox_to_anchor=(0.08, 0.032, 0.90, 0.038),
         mode="expand", ncol=6, facecolor="#262626", edgecolor="#444444", fontsize=15,
         handletextpad=0.6, borderpad=0.5, framealpha=0.95,
     )
@@ -6431,11 +6752,10 @@ def plot_status_by_cna(status_cna, anchor_date, output_filename="cve_monthly_sta
         0.5, 0.008, f"{_stamp()} | Data Source: Vulners CVE Archive",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    plt.tight_layout(rect=[0.01, 0.11, 0.99, 0.98])
-    fig.subplots_adjust(bottom=0.15)
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    plt.tight_layout(rect=[0.01, 0.095, 0.99, 0.995])
+    fig.subplots_adjust(bottom=0.132)
+    hdr_title, hdr_sub = _build_slide_header_text("status_by_cna", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Per-CNA status chart saved to {os.path.abspath(output_filename)}")
 
 
@@ -6602,18 +6922,18 @@ def plot_unanalyzed_enrichment_by_cna(
     n = len(rows)
 
     plt.style.use("dark_background")
-    fig = plt.figure(figsize=(16, 11), facecolor="#1E1E1E")
+    fig = plt.figure(figsize=(16.2, 14.0), facecolor="#1E1E1E")
     gs = fig.add_gridspec(
         1, 4,
         width_ratios=[0.30, 1.0, 1.0, 1.0],
         wspace=0.09,
-        left=0.175, right=0.975, top=0.875, bottom=0.165,
+        left=0.175, right=0.975, top=0.955, bottom=0.132,
     )
     ax_cnt = fig.add_subplot(gs[0, 0])
     axes = [fig.add_subplot(gs[0, i + 1], sharey=ax_cnt) for i in range(3)]
 
     y = np.arange(n)[::-1]  # pooled "Others" row on top, then top CNAs descending
-    bar_h = 0.72
+    bar_h = 0.64
     has_pooled = bool(rows and rows[0]["pooled"])
 
     # Left metadata column: CNA names as y-tick labels + right-aligned unanalyzed counts
@@ -6689,12 +7009,8 @@ def plot_unanalyzed_enrichment_by_cna(
             fontsize=16, fontweight="bold", color=cna_color, pad=12,
         )
 
-    fig.suptitle(
-        f"NVD-Unanalyzed CVE Enrichment: Top {TOP_N} CNAs + Others ({p['start_str']} – {p['end_str']})",
-        fontsize=22, fontweight="bold", color="#FFFFFF", y=0.96,
-    )
     fig.text(
-        0.61, 0.112,
+        0.61, 0.088,
         f"Share of NVD-Unanalyzed CVEs with CNA or ADP Data ({p['all_total']:,} CVEs; {p['all_three_pct']:.1f}% carry all three)",
         ha="center", va="center", fontsize=15, fontweight="bold", color="#FFFFFF",
     )
@@ -6705,7 +7021,7 @@ def plot_unanalyzed_enrichment_by_cna(
         matplotlib.lines.Line2D([0], [0], color="#E0E0E0", linestyle="--", linewidth=1.6, alpha=0.8, label="Overall average (all unanalyzed CVEs)"),
     ]
     fig.legend(
-        handles=legend_handles, loc="lower center", bbox_to_anchor=(0.08, 0.045, 0.90, 0.05),
+        handles=legend_handles, loc="lower center", bbox_to_anchor=(0.08, 0.034, 0.90, 0.040),
         mode="expand", ncol=3, facecolor="#262626", edgecolor="#444444", fontsize=14.5,
         handletextpad=0.6, borderpad=0.5, framealpha=0.95,
     )
@@ -6713,9 +7029,8 @@ def plot_unanalyzed_enrichment_by_cna(
         0.5, 0.008, f"{_stamp()} | Data Source: Vulners CVE Archive",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    hdr_title, hdr_sub = _build_slide_header_text("unanalyzed_enrichment_by_cna", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Per-CNA unanalyzed enrichment chart saved to {os.path.abspath(output_filename)}")
 
 
@@ -6961,7 +7276,8 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
     rows = p["rows"]
 
     plt.style.use("dark_background")
-    fig, ax = plt.subplots(figsize=(max(13, len(rows) * 1.15 + 3.5), 13.5), facecolor="#1E1E1E")
+    act_w = max(13, len(rows) * 1.15 + 3.5)
+    fig, ax = plt.subplots(figsize=(act_w, act_w * 0.878), facecolor="#1E1E1E")
     ax.set_facecolor("#1E1E1E")
 
     bar_w = 0.62
@@ -7255,10 +7571,6 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
         f"{p['total_cnas']:,} {distinct_phrase}  ·  "
         f"{p['busiest']['active']:,} active in the busiest month"
     )
-    ax.set_title(
-        f"Active CNAs Month by Month ({p['year']})\n{headline}",
-        fontsize=21, fontweight="bold", color="#FFFFFF", pad=20,
-    )
     ax.grid(True, axis="y", color="#444444", linestyle="--", alpha=0.6, linewidth=0.9)
     ax.set_axisbelow(True)
     for spine in ["top", "right"]:
@@ -7276,11 +7588,11 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
         handles, legend_labels = ax.get_legend_handles_labels()
     if len(handles) >= 5:
         fig.legend(
-            handles, legend_labels, loc="lower center", bbox_to_anchor=(0.10, 0.028, 0.86, 0.095),
+            handles, legend_labels, loc="lower center", bbox_to_anchor=(0.10, 0.025, 0.86, 0.082),
             mode="expand", ncol=2, facecolor="#262626", edgecolor="#444444", fontsize=13.0,
             handletextpad=0.6, borderpad=0.5, framealpha=0.95,
         )
-        bottom_pad = 0.172
+        bottom_pad = 0.148
     elif len(handles) >= 4:
         fig.legend(
             handles, legend_labels, loc="lower center", bbox_to_anchor=(0.10, 0.030, 0.86, 0.068),
@@ -7300,11 +7612,10 @@ def plot_active_cnas(stats, anchor_date, anchor_month_complete=False,
         f"{_stamp()} | Data Sources: Vulners CVE Archive, cve.org partner list",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    plt.tight_layout(rect=[0.01, bottom_pad - 0.035, 0.99, 0.985])
+    plt.tight_layout(rect=[0.01, bottom_pad - 0.035, 0.99, 0.995])
     fig.subplots_adjust(bottom=bottom_pad)
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    hdr_title, hdr_sub = _build_slide_header_text("active_cnas", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Saved active-CNA chart to {os.path.abspath(output_filename)}")
 
 
@@ -7404,7 +7715,7 @@ def plot_daily_by_month(daily_counts, anchor_date, anchor_month_complete=False,
     # 50% taller than the original (4.6 * nrows + 2.6), capped so the
     # tight-cropped PNG never exceeds square (height <= width).
     fig_w = max(13, ncols * 3.6 + 1.5)
-    fig_h = min((4.6 * nrows + 2.6) * 1.5, fig_w - 0.4)
+    fig_h = fig_w * 0.878
 
     plt.style.use("dark_background")
     fig, axes = plt.subplots(
@@ -7485,11 +7796,6 @@ def plot_daily_by_month(daily_counts, anchor_date, anchor_month_complete=False,
         )
     busiest_lbl = "busiest day" if p["anchor_date"][5:10] == "12-31" else "busiest day so far"
     headline += f"  ·  {busiest_lbl}: {busiest['date'].strftime('%b')} {busiest['date'].day}, {busiest['count']:,} CVEs"
-    fig.suptitle(
-        f"CVEs Published per Day, Month by Month ({p['year']})\n{headline}",
-        fontsize=21, fontweight="bold", color="#FFFFFF", y=1.0 - 0.06 / fig_h,
-    )
-
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     handles = [
@@ -7507,10 +7813,9 @@ def plot_daily_by_month(daily_counts, anchor_date, anchor_month_complete=False,
         0.5, 0.10 / fig_h, f"{_stamp()} | Data Source: Vulners CVE Archive",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    plt.tight_layout(rect=[0.01, 1.18 / fig_h, 0.99, 1.0 - 0.72 / fig_h], h_pad=2.5, w_pad=1.2)
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    plt.tight_layout(rect=[0.01, 1.18 / fig_h, 0.99, 0.995], h_pad=2.5, w_pad=1.2)
+    hdr_title, hdr_sub = _build_slide_header_text("daily_by_month", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Saved per-day chart to {os.path.abspath(output_filename)}")
 
 
@@ -7758,8 +8063,9 @@ def plot_candidate_track(candidate_stats, output_filename="cve_monthly_stats_com
     vmax = p["vmax"]
 
     plt.style.use("dark_background")
+    cand_w = max(13, len(months) * 1.35 + 3.0)
     fig, ax = plt.subplots(
-        figsize=(max(13, len(months) * 1.35 + 3.5), len(rows) * 0.52 + 3.2),
+        figsize=(cand_w, max(cand_w * 0.885, len(rows) * 0.52 + 2.6)),
         facecolor="#1E1E1E",
     )
     ax.set_facecolor("#1E1E1E")
@@ -7789,15 +8095,6 @@ def plot_candidate_track(candidate_stats, output_filename="cve_monthly_stats_com
                     color="#111111" if mat[i, j] > vmax * 0.5 else "#EAEAEA",
                 )
 
-    year = p["year"]
-    rank_m = p["ranked_month"] or months[-1]
-    ax.set_title(
-        f"Hidden Volume: Who Feeds the Reserved (Candidate) Backlog  ·  {grand_total:,} CVEs in {year}\n"
-        "cell = reserved CVEs each source touches that month"
-        + (f"  ·  rows ranked by {datetime.strptime(rank_m, '%Y-%m').strftime('%b')}"
-           if p["ranked_by"] == "last_month" else ""),
-        color="#FFFFFF", fontsize=18, fontweight="bold", pad=64,
-    )
     for s in ("top", "right", "left", "bottom"):
         ax.spines[s].set_visible(False)
     ax.set_xticks(np.arange(-0.5, len(months), 1), minor=True)
@@ -7806,14 +8103,13 @@ def plot_candidate_track(candidate_stats, output_filename="cve_monthly_stats_com
     ax.tick_params(which="minor", length=0)
 
     plt.figtext(
-        0.5, 0.02,
+        0.5, 0.014,
         f"{_stamp()} | Data Source: Vulners CVE Archive",
         ha="center", fontsize=12, color="#747D8C", style="italic", fontweight="bold",
     )
-    plt.tight_layout(rect=[0, 0.07, 1, 1])
-    _add_logo(fig)
-    plt.savefig(output_filename, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor(), edgecolor="none")
-    plt.close()
+    plt.tight_layout(rect=[0, 0.048, 1, 0.995])
+    hdr_title, hdr_sub = _build_slide_header_text("candidate_track", p)
+    _save_uniform_square(fig, output_filename, hdr_title, hdr_sub)
     saved_files_log.append(f"Saved candidate track chart to {os.path.abspath(output_filename)}")
 
 
