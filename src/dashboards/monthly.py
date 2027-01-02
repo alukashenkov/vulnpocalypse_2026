@@ -454,9 +454,9 @@ MONTHLY_INTRO_SECTIONS = [
         "heading": "Next Up: Vulnpocalypse 2027",
         "paragraphs": [
             (
-                "This 2026 page freezes after December 31st as a permanent "
+                "This 2026 page froze on December 31st as a permanent "
                 "snapshot, and the redesigned daily tracker has picked up the "
-                "story for the new year at "
+                "story at "
                 "**[Vulnpocalypse 2027 →](https://alukashenkov.github.io/vulnpocalypse_2027/)**."
             ),
             (
