@@ -448,6 +448,26 @@ CHART_CAPTIONS = {
 
 COMPLETE_MONTH_CAPTION = CHART_CAPTIONS["cve_monthly_stats_comparison_incomplete_month.png"]
 
+MONTHLY_INTRO_SECTIONS = [
+    {
+        "anchor": "2027",
+        "heading": "Next Up: Vulnpocalypse 2027",
+        "paragraphs": [
+            (
+                "This 2026 page freezes after December 31st as a permanent "
+                "snapshot, and the redesigned daily tracker has picked up the "
+                "story for the new year at "
+                "**[Vulnpocalypse 2027 →](https://alukashenkov.github.io/vulnpocalypse_2027/)**."
+            ),
+            (
+                '2026 answered *"how fast can the counter spin?"*; 2027 asks '
+                "**what comes after a fourfold baseline reset — plateau, second "
+                "wave, or ecosystem indigestion?**"
+            ),
+        ],
+    },
+]
+
 MONTHLY_OUTRO_SECTIONS = [
     {
         "anchor": "takeaways",
@@ -491,24 +511,6 @@ MONTHLY_OUTRO_SECTIONS = [
                 "thousands of 2026 CVEs are still sitting in NVD's intake queue, "
                 "and nearly two thousand reserved 2026 candidate IDs are already "
                 "circulating in the wild waiting to become 2027's opening act."
-            ),
-        ],
-    },
-    {
-        "anchor": "2027",
-        "label": "2027",
-        "group": "Beyond the count",
-        "heading": "Next Up: Vulnpocalypse 2027",
-        "paragraphs": [
-            (
-                "This 2026 page freezes after December 31st as a permanent "
-                "snapshot, and a redesigned tracker will pick up the story for "
-                "the new year — **stay tuned for Vulnpocalypse 2027**."
-            ),
-            (
-                '2026 answered *"how fast can the counter spin?"*; 2027 asks '
-                "**what comes after a fourfold baseline reset — plateau, second "
-                "wave, or ecosystem indigestion?**"
             ),
         ],
     },
@@ -8204,6 +8206,7 @@ def generate(archive_path, out_dir):
         title="Monthly CVE Statistics by CNA",
         blurb=MONTHLY_BLURB,
         charts=charts,
+        intro_sections=list(MONTHLY_INTRO_SECTIONS),
         outro_sections=list(MONTHLY_OUTRO_SECTIONS),
         report_text=report_buf.getvalue(),
         footer_note=footer_note,

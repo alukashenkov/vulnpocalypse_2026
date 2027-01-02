@@ -922,18 +922,30 @@ footer { margin-top: 3rem; color: #888; font-size: .85rem; border-top: 1px solid
 """
 
 
-_INLINE_MD_RE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*")
+_INLINE_MD_RE = re.compile(
+    r"\*\*\[([^\]]+)\]\((https?://[^)\s]+)\)\*\*"
+    r"|\[([^\]]+)\]\((https?://[^)\s]+)\)"
+    r"|`([^`]+)`"
+    r"|\*\*([^*]+)\*\*"
+    r"|\*([^*]+)\*"
+)
 
 
 def _inline_md(text):
-    """HTML-escape ``text`` while rendering inline `` `code` ``, ``**bold**``, and ``*italic*``."""
+    """HTML-escape ``text`` while rendering inline links, `` `code` ``, ``**bold**``, and ``*italic*``."""
     out = []
     pos = 0
     for m in _INLINE_MD_RE.finditer(text):
         if m.start() > pos:
             out.append(html.escape(text[pos:m.start()]))
-        code, bold, italic = m.groups()
-        if code is not None:
+        b_lbl, b_url, lbl, url, code, bold, italic = m.groups()
+        if b_lbl is not None:
+            out.append(
+                f'<strong><a href="{html.escape(b_url, quote=True)}">{html.escape(b_lbl)}</a></strong>'
+            )
+        elif lbl is not None:
+            out.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(lbl)}</a>')
+        elif code is not None:
             out.append(f"<code>{html.escape(code)}</code>")
         elif bold is not None:
             out.append(f"<strong>{html.escape(bold)}</strong>")
@@ -1028,8 +1040,7 @@ def build_site(results, out_dir):
                 f'<img src="{html.escape(os.path.basename(c["file"]))}" '
                 f'alt="{html.escape(label or r.title)} chart">\n  </figure>'
             )
-        outros = []
-        for sec in getattr(r, "outro_sections", ()):
+        def _render_prose_section(sec, *, leading_sep=True, trailing_sep=False):
             sec_short = sec.get("anchor") or sec.get("heading", "section")
             sec_anchor = html.escape(f"{_slugify(r.slug)}-{_slugify(sec_short)}")
             sec_label = sec.get("label", "")
@@ -1047,7 +1058,10 @@ def build_site(results, out_dir):
                 + (f' title="{html.escape(heading)}"' if heading else "")
                 + ">#</a>"
             )
-            parts = ['  <hr class="sep">', f'  <div class="outro" id="{sec_anchor}">']
+            parts = []
+            if leading_sep:
+                parts.append('  <hr class="sep">')
+            parts.append(f'  <div class="outro" id="{sec_anchor}">')
             if heading:
                 parts.append(f"    <h2>{_inline_md(heading)}{permalink}</h2>")
             for para in sec.get("paragraphs", ()):
@@ -1059,10 +1073,22 @@ def build_site(results, out_dir):
                     parts.append(f"      <li>{_inline_md(b)}</li>")
                 parts.append("    </ul>")
             parts.append("  </div>")
-            outros.append("\n".join(parts))
+            if trailing_sep:
+                parts.append('  <hr class="sep">')
+            return "\n".join(parts)
+
+        intros = [
+            _render_prose_section(sec, leading_sep=False, trailing_sep=True)
+            for sec in getattr(r, "intro_sections", ())
+        ]
+        outros = [
+            _render_prose_section(sec, leading_sep=True, trailing_sep=False)
+            for sec in getattr(r, "outro_sections", ())
+        ]
         index_sections.append(
             f'<section id="{html.escape(r.slug)}">\n'
-            f'  <p class="intro">{_inline_md(r.blurb)}</p>\n'
+            + ("\n".join(intros) + "\n" if intros else "")
+            + f'  <p class="intro">{_inline_md(r.blurb)}</p>\n'
             + (
                 f'  <ul class="chart-index">\n'
                 + "\n".join(
